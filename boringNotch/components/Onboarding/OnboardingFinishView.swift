@@ -9,6 +9,7 @@
 import SwiftUI
 
 struct OnboardingFinishView: View {
+    @Environment(\.openSettings) private var openSettings
     let onFinish: () -> Void
     let onOpenSettings: () -> Void
 
@@ -35,7 +36,7 @@ struct OnboardingFinishView: View {
             Spacer()
 
             VStack(spacing: 12) {
-                Button(action: onOpenSettings) {
+                Button(action: { openSettings(); onOpenSettings() }) {
                     Label("Customize in Settings", systemImage: "gear")
                         .controlSize(.large)
                 }

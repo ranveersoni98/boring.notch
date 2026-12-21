@@ -28,6 +28,7 @@ struct BoringLargeButtons: View {
 }
 
 struct BoringExtrasMenu : View {
+    @Environment(\.openSettings) private var openSettings
     @ObservedObject var vm: BoringViewModel
     
     var body: some View {
@@ -55,7 +56,7 @@ struct BoringExtrasMenu : View {
     var settings: some View {
         Button(action: {
             DispatchQueue.main.async {
-                SettingsWindowController.shared.showWindow()
+                openSettings()
             }
         }) {
             ZStack {

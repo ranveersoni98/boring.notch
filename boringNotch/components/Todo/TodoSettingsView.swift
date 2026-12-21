@@ -36,18 +36,24 @@ private enum TodoCheckboxPreset: String, CaseIterable, Identifiable {
 }
 
 struct TodoSettings: View {
+    @AppStorage("useAppleReminders") private var useReminders = false
     @Default(.showTodosTab) var showTodosTab: Bool
     @Default(.todosCheckboxColor) var todosCheckboxColor: Color
     @Default(.todosAutoRemoveDelay) var todosAutoRemoveDelay: Double
 
     var body: some View {
         Form {
+            Section("Task source") {
+                Toggle("Use Apple Reminders", isOn: $useReminders)
+                Text("Shows incomplete tasks in your default Reminders list. Local todos stay on this Mac and return when switched off.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section {
                 Defaults.Toggle(key: .showTodosTab) {
                     Text("Show Todos tab")
                 }
 
-                VStack(alignment: .leading) {
+                if !useReminders {
                     Slider(value: $todosAutoRemoveDelay, in: 1...5, step: 0.5) {
                         Text("Auto-remove delay - \(todosAutoRemoveDelay, specifier: "%.1f")s")
                     }
@@ -55,12 +61,12 @@ struct TodoSettings: View {
             } header: {
                 Text("General")
             } footer: {
-                Text(
-                    "Checking a todo off removes it automatically after this delay. Unchecking it before then cancels the removal."
-                )
-                .multilineTextAlignment(.trailing)
-                .foregroundStyle(.secondary)
-                .font(.caption)
+                if !useReminders {
+                    Text("Checking a todo off removes it automatically after this delay. Unchecking it before then cancels the removal.")
+                        .multilineTextAlignment(.trailing)
+                        .foregroundStyle(.secondary)
+                        .font(.caption)
+                }
             }
 
             Section {

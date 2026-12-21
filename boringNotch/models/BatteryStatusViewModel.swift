@@ -1,3 +1,4 @@
+import ActivityKit
 import Combine
 import Defaults
 import SwiftUI
@@ -87,7 +88,65 @@ final class BatteryStatusViewModel: ObservableObject {
             if let status { lastStatus = status }
         }
 
+        if #available(macOS 27.3, *) { BatteryLiveSession.shared.refresh() }
         guard let status, Defaults[.showPowerStatusNotifications] else { return }
         BoringViewCoordinator.shared.toggleExpandingView(status: true, type: .battery, batteryStatus: status)
+    }
+}
+
+@available(macOS 27.3, *)
+@MainActor
+final class BatteryLiveSession: ObservableObject {
+    static let shared = BatteryLiveSession()
+    @Published private(set) var active = false
+    @Published private(set) var error: String?
+    private var session: Activity<BatteryAttributes>?
+    private var observation: Task<Void, Never>?
+    private var updates: Task<Void, Never>?
+
+    private init() {
+        if let existing = Activity<BatteryAttributes>.activities.first { observe(existing) }
+    }
+
+    private var content: ActivityContent<BatteryAttributes.ContentState> {
+        let battery = BatteryStatusViewModel.shared
+        return ActivityContent(state: .init(percent: Int(battery.levelBattery),
+            charging: battery.isCharging, pluggedIn: battery.isPluggedIn), staleDate: nil)
+    }
+
+    func toggle() {
+        error = nil
+        if let session {
+            Task { await session.end(nil, dismissalPolicy: .immediate) }
+            return
+        }
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            error = "Live Activities are disabled in System Settings."
+            return
+        }
+        do {
+            observe(try Activity.request(attributes: BatteryAttributes(), content: content, pushType: nil))
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func observe(_ activity: Activity<BatteryAttributes>) {
+        session = activity
+        active = true
+        observation = Task {
+            for await state in activity.activityStateUpdates {
+                if state == .dismissed || state == .ended {
+                    active = false
+                    session = nil
+                    updates?.cancel()
+                    break
+                }
+            }
+        }
+    }
+
+    func refresh() {
+        guard let session else { return }
+        updates?.cancel()
+        updates = Task { await session.update(content) }
     }
 }

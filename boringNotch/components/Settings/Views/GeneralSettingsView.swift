@@ -6,7 +6,7 @@
 //
 
 import Defaults
-import LaunchAtLogin
+import ServiceManagement
 import Intents
 import SwiftUI
 
@@ -20,6 +20,8 @@ struct GeneralSettings: View {
     @ObservedObject var coordinator = BoringViewCoordinator.shared
 
     @Default(.focusIndicator) var focusIndicator
+    @State private var loginStatus = SMAppService.mainApp.status
+    @State private var loginError: String?
     @State private var focusUnavailable = false
     @Default(.appLanguage) var appLanguage
     @Default(.mirrorShape) var mirrorShape
@@ -67,9 +69,24 @@ struct GeneralSettings: View {
                     Text("Show menu bar icon")
                 }
                 .tint(.effectiveAccent)
-                LaunchAtLogin.Toggle() {
-                    Text("Launch at login")
+                Toggle("Launch at login", isOn: Binding(
+                    get: { loginStatus == .enabled || loginStatus == .requiresApproval },
+                    set: { enabled in
+                        do {
+                            if enabled { try SMAppService.mainApp.register() }
+                            else { try SMAppService.mainApp.unregister() }
+                            loginError = nil
+                        } catch { loginError = error.localizedDescription }
+                        loginStatus = SMAppService.mainApp.status
+                    }
+                ))
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    loginStatus = SMAppService.mainApp.status
                 }
+                if loginStatus == .requiresApproval {
+                    Button("Approve in Login Items") { SMAppService.openSystemSettingsLoginItems() }
+                }
+                if let loginError { Text(loginError).foregroundStyle(.secondary) }
                 Picker("Language", selection: $appLanguage) {
                     ForEach(AppLanguage.allCases) { language in
                         Text(language.displayName).tag(language)

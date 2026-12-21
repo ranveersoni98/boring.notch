@@ -92,7 +92,13 @@ struct OpenNotchOSD: View {
         }
         .padding(.horizontal, 9)
         .frame(height: isClosedActivity ? (compact ? 30 : 38) : 28)
-        .background(.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 11))
+        .background {
+            if #available(macOS 26, *) {
+                Color.clear.glassEffect(.regular, in: .rect(cornerRadius: 11))
+            } else {
+                RoundedRectangle(cornerRadius: 11).fill(.white.opacity(0.09))
+            }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text(title))
         .onChange(of: type) { endInteraction() }

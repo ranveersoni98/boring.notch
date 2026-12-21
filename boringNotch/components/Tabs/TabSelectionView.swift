@@ -57,12 +57,13 @@ struct TabSelectionView: View {
                 )
                 .background {
                     if tab.view == coordinator.currentView {
-                        Capsule()
-                            .fill(
-                                coordinator.currentView == tab.view
-                                    ? Color(nsColor: .secondarySystemFill)
-                                    : Color.clear
-                            )
+                        Group {
+                            if #available(macOS 26, *) {
+                                Color.clear.glassEffect(.regular, in: .capsule)
+                            } else {
+                                Capsule().fill(Color(nsColor: .secondarySystemFill))
+                            }
+                        }
                             .matchedGeometryEffect(
                                 id: "capsule",
                                 in: animation

@@ -135,13 +135,25 @@ brew install --cask TheBoredTeam/boring-notch/boring-notch
 ### Prerequisites
 
 - **macOS 15.6 or later**
-- **Xcode 26 or later**
+- **Xcode with the macOS 27.3 SDK or newer** for the ActivityKit and WidgetKit interfaces.
+
+With Xcode 27.2 and Command Line Tools 27.3 installed together, use the build script below. It temporarily adds the two newer Apple framework interfaces to the search path.
+
+```bash
+Configuration/build-native.sh -configuration Release -destination 'platform=macOS' build
+```
+
+### Native features
+
+- In **Settings → Battery**, start or end the Mac battery Live Activity on macOS 27.3 or newer. macOS determines its placement. The custom camera notch still handles brief alerts.
+- In **Settings → Todos**, enable **Use Apple Reminders** to add and complete tasks in the default Reminders list. Switching back restores the local view. No tasks are migrated.
+- Liquid Glass controls use a simpler appearance before macOS 26.
 
 ### Installation
 
 1. **Clone the Repository**:
    ```bash
-   git clone https://github.com/TheBoredTeam/boring.notch.git
+   git clone https://github.com/ranveersoni98/boring.notch.git
    cd boring.notch
    ```
 

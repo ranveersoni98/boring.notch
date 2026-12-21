@@ -30,22 +30,19 @@ struct DynamicNotchApp: App {
             userDriverDelegate: nil
         )
         SoftwareUpdateStore.updater = updaterController.updater
-
-        // Initialize the settings window controller with the updater controller
-        SettingsWindowController.shared.setUpdaterController(updaterController)
     }
 
     var body: some Scene {
+        Settings {
+            SettingsView(updaterController: updaterController)
+                .onAppear { NSApp.activate(ignoringOtherApps: true) }
+        }
         MenuBarExtra(
             "boring.notch",
             systemImage: "sparkle",
             isInserted: $showMenuBarIcon
         ) {
-            Button("Settings") {
-                DispatchQueue.main.async {
-                    SettingsWindowController.shared.showWindow()
-                }
-            }
+            SettingsLink { Text("Settings") }
             .keyboardShortcut(KeyEquivalent(","), modifiers: .command)
             CheckForUpdatesView(updater: updaterController.updater)
             Divider()
@@ -778,7 +775,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     },
                     onOpenSettings: {
                         window.close()
-                        SettingsWindowController.shared.showWindow()
                     }
                 )
             )

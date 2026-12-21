@@ -13,6 +13,7 @@ import SwiftUI
 
 @MainActor
 struct ContentView: View {
+    @Environment(\.openSettings) private var openSettings
     @EnvironmentObject var vm: BoringViewModel
     @ObservedObject var coordinator = BoringViewCoordinator.shared
     @ObservedObject var musicManager = MusicManager.shared
@@ -345,7 +346,7 @@ struct ContentView: View {
                         }
                         Button("Settings") {
                             DispatchQueue.main.async {
-                                SettingsWindowController.shared.showWindow()
+                                openSettings()
                             }
                         }
                         .keyboardShortcut(KeyEquivalent(","), modifiers: .command)

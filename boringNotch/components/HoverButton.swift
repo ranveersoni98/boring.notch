@@ -14,6 +14,7 @@ struct HoverButton: View {
     var action: () -> Void
     var contentTransition: ContentTransition = .symbolEffect;
     
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovering = false
 
     var body: some View {
@@ -25,20 +26,26 @@ struct HoverButton: View {
                 .contentShape(Rectangle())
                 .frame(width: size, height: size)
                 .overlay {
-                    Capsule()
-                        .fill(isHovering ? Color.gray.opacity(0.2) : .clear)
+                    Group {
+                        if #available(macOS 26, *) {
+                            Color.clear.glassEffect(.regular.interactive(), in: .circle)
+                                .opacity(isHovering ? 1 : 0)
+                        } else {
+                            Circle().fill(isHovering ? Color.gray.opacity(0.2) : .clear)
+                        }
+                    }
                         .frame(width: size, height: size)
                         .overlay {
                             Image(systemName: icon)
                                 .foregroundColor(iconColor)
-                                .contentTransition(contentTransition)
+                                .contentTransition(reduceMotion ? .identity : contentTransition)
                                 .font(scale == .large ? .largeTitle : .body)
                         }
                 }
         }
         .buttonStyle(PlainButtonStyle())
         .onHover { hovering in
-            withAnimation(.smooth(duration: 0.3)) {
+            withAnimation(reduceMotion ? nil : .smooth(duration: 0.16)) {
                 isHovering = hovering
             }
         }

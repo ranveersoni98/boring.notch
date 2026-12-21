@@ -10,6 +10,7 @@ import SwiftUI
 import IOKit.pwr_mgt
 
 struct BoringHeader: View {
+    @Environment(\.openSettings) private var openSettings
     var focused = false
     @EnvironmentObject var vm: BoringViewModel
     @ObservedObject var batteryModel = BatteryStatusViewModel.shared
@@ -73,7 +74,7 @@ struct BoringHeader: View {
                 if Defaults[.settingsIconInNotch] {
                     Button {
                         DispatchQueue.main.async {
-                            SettingsWindowController.shared.showWindow()
+                            openSettings()
                         }
                     } label: {
                         Image(systemName: "gear")

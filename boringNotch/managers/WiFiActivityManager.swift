@@ -4,7 +4,7 @@ import Foundation
 import Network
 
 @MainActor
-final class WiFiActivityManager: ObservableObject {
+final class WiFiActivityManager: NSObject, ObservableObject, CWEventDelegate {
     static let shared = WiFiActivityManager()
 
     @Published private(set) var isConnected = false
@@ -13,11 +13,14 @@ final class WiFiActivityManager: ObservableObject {
 
     private var pathMonitor: NWPathMonitor?
     private let pathMonitorQueue = DispatchQueue(label: "com.boringNotch.wifiMonitor", qos: .utility)
-    private var pollTimer: Timer?
+    private let client = CWWiFiClient.shared()
+    private var monitoring: [CWEventType] = []
+    private var refresh: Task<Void, Never>?
     private var hasInitialPath = false
     private var pathIsConnected = false
 
-    private init() {
+    private override init() {
+        super.init()
         startMonitoring()
     }
 
@@ -38,23 +41,40 @@ final class WiFiActivityManager: ObservableObject {
         }
         monitor.start(queue: pathMonitorQueue)
 
-        // A network switch need not change path availability. Check the SSID as
-        // well; macOS may redact it, in which case the view uses a generic label.
-        let timer = Timer(timeInterval: 3, repeats: true) { [weak self, weak monitor] _ in
-            Task { @MainActor in
-                guard let self, let monitor, self.pathMonitor === monitor else { return }
+        client.delegate = self
+        for event in [CWEventType.ssidDidChange, .linkDidChange, .powerDidChange] {
+            do {
+                try client.startMonitoringEvent(with: event)
+                monitoring.append(event)
+            } catch {
+                NSLog("CoreWLAN event unavailable: %@", error.localizedDescription)
+            }
+        }
+    }
+
+    nonisolated func ssidDidChangeForWiFiInterface(withName name: String) { changed() }
+    nonisolated func linkDidChangeForWiFiInterface(withName name: String) { changed() }
+    nonisolated func powerStateDidChangeForWiFiInterface(withName name: String) { changed() }
+
+    nonisolated private func changed() {
+        Task { @MainActor [weak self] in
+            guard let self, pathMonitor != nil else { return }
+            refresh?.cancel()
+            refresh = Task {
+                try? await Task.sleep(for: .milliseconds(300))
+                guard !Task.isCancelled else { return }
                 self.updateCurrentState(postNotification: self.hasInitialPath)
             }
         }
-        pollTimer = timer
-        RunLoop.main.add(timer, forMode: .common)
     }
 
     func stopMonitoring() {
         pathMonitor?.cancel()
         pathMonitor = nil
-        pollTimer?.invalidate()
-        pollTimer = nil
+        refresh?.cancel()
+        client.delegate = nil
+        for event in monitoring { try? client.stopMonitoringEvent(with: event) }
+        monitoring.removeAll()
         hasInitialPath = false
     }
 

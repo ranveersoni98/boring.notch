@@ -5,6 +5,7 @@
 //  Tracks Bluetooth device connections and surfaces them as notch live activities.
 //
 
+import AppKit
 import Defaults
 import Foundation
 import IOBluetooth
@@ -23,7 +24,7 @@ final class BluetoothActivityManager: NSObject, ObservableObject {
 
     private var connectNotification: IOBluetoothUserNotification?
     private var disconnectNotifications: [String: IOBluetoothUserNotification] = [:]
-    private var pollTimer: Timer?
+    private var wakeObserver: NSObjectProtocol?
     private var knownConnectedDevices: [String: String] = [:]
     private var started = false
 
@@ -45,14 +46,14 @@ final class BluetoothActivityManager: NSObject, ObservableObject {
         // were already connected when the app launched.
         refreshConnectedDevices(notify: false)
 
-        // IOBluetooth notifications can be missed (for example when the app is
-        // relaunched while a device stays connected), so poll as a fallback.
-        pollTimer = Timer(timeInterval: 6, repeats: true) { [weak self] _ in
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
             Task { @MainActor in
+                try? await Task.sleep(for: .seconds(2))
                 self?.refreshConnectedDevices(notify: true)
             }
         }
-        if let pollTimer { RunLoop.main.add(pollTimer, forMode: .common) }
     }
 
     func stop() {
@@ -64,8 +65,8 @@ final class BluetoothActivityManager: NSObject, ObservableObject {
         }
         disconnectNotifications.removeAll()
 
-        pollTimer?.invalidate()
-        pollTimer = nil
+        if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
+        wakeObserver = nil
         started = false
         knownConnectedDevices.removeAll()
         connectedDeviceNames = []
@@ -118,7 +119,7 @@ final class BluetoothActivityManager: NSObject, ObservableObject {
         )
     }
 
-    // MARK: - Polling fallback
+    // MARK: - Startup and wake reconciliation
 
     private func refreshConnectedDevices(notify: Bool) {
         guard started else { return }

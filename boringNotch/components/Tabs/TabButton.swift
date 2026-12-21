@@ -8,6 +8,7 @@
 import SwiftUI
 
 struct TabButton: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let label: String
     let icon: String
     let selected: Bool
@@ -16,6 +17,7 @@ struct TabButton: View {
     var body: some View {
         Button(action: onClick) {
             Image(systemName: icon)
+                .symbolEffect(.bounce, options: .speed(1.5), value: selected && !reduceMotion)
                 .padding(.horizontal, 15)
                 .contentShape(Capsule())
         }
