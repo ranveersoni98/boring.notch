@@ -13,23 +13,36 @@ struct NotchDeviceActivityView: View {
     var body: some View {
         Group {
             if cameraGap > 0 {
-                VStack(spacing: 0) {
-                    HStack(spacing: 0) {
-                        leading.frame(maxWidth: .infinity)
-                        Color.clear.frame(width: cameraGap)
-                        trailing.frame(maxWidth: .infinity)
+                HStack(spacing: 0) {
+                    HStack(spacing: 5) {
+                        if event.type == .battery {
+                            batteryLabel
+                            detail.layoutPriority(1)
+                        } else {
+                            leading
+                            title
+                        }
                     }
-                    .padding(.horizontal, 8)
-                    .frame(height: bandHeight)
+                    .frame(maxWidth: .infinity)
 
-                    HStack(spacing: 7) {
-                        title
-                        detail.layoutPriority(1)
+                    Color.clear.frame(width: cameraGap)
+
+                    HStack(spacing: 6) {
+                        if event.type == .battery {
+                            if Defaults[.showBatteryPercentage] { leading }
+                            trailing
+                        } else {
+                            Circle()
+                                .fill(connected ? Color.green : Color.orange)
+                                .frame(width: 6, height: 6)
+                            Text(connected ? "Connected" : "Disconnected")
+                        }
                     }
-                    .padding(.horizontal, 20)
-                    .frame(height: 18)
-                    .padding(.bottom, 8)
+                    .frame(maxWidth: .infinity)
                 }
+                .padding(.horizontal, 16)
+                .font(.system(size: 12, weight: .semibold))
+                .frame(height: bandHeight)
             } else {
                 HStack(spacing: 8) {
                     leading
@@ -47,6 +60,15 @@ struct NotchDeviceActivityView: View {
         .font(.system(size: compact ? 12 : 13, weight: .semibold))
         .lineLimit(1)
         .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private var batteryLabel: some View {
+        switch event.batteryStatus {
+        case .plugged(true, true), .charging(true, _):
+            Text("Charging")
+        default:
+            title.minimumScaleFactor(0.85)
+        }
     }
 
     @ViewBuilder private var leading: some View {
@@ -85,7 +107,7 @@ struct NotchDeviceActivityView: View {
         Group {
             if event.type != .battery {
                 Text(connected ? "Connected" : "Disconnected")
-            } else if Defaults[.showChargingWattage] && battery.isPluggedIn && battery.maxAdapterWatts > 0 {
+            } else if (cameraGap == 0 || battery.isCharging) && Defaults[.showChargingWattage] && battery.isPluggedIn && battery.maxAdapterWatts > 0 {
                 Text("\(battery.maxAdapterWatts) W")
             }
         }

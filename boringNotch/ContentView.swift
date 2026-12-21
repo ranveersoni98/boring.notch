@@ -88,7 +88,7 @@ struct ContentView: View {
         switch closedActivity {
         case .idle: width = vm.closedNotchSize.width + 2 * topCornerRadius
         case .face, .music, .track: width = accessoryGap + 2 * (accessorySize + 16)
-        case .battery, .wifi, .bluetooth: width = vm.hasNotch ? accessoryGap + 120 : 264
+        case .battery, .wifi, .bluetooth: width = vm.hasNotch ? accessoryGap + 244 : 264
         case .system: width = Defaults[.inlineOSD] ? 270 : 322
         }
         return max(vm.closedNotchSize.width, width) + (isHovering ? 8 : 0)
@@ -111,7 +111,7 @@ struct ContentView: View {
         case .face, .music: return compactBandHeight + (isHovering ? 4 : 0)
         case .track: return compactBandHeight + 40
         case .system: return detailRowTop + detailRowHeight + 10
-        case .battery, .wifi, .bluetooth: return vm.hasNotch ? compactBandHeight + 26 : 44
+        case .battery, .wifi, .bluetooth: return vm.hasNotch ? compactBandHeight : 44
         }
     }
 
