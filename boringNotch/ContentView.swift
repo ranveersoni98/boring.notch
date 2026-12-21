@@ -110,14 +110,6 @@ struct ContentView: View {
         vm.closedNotchSize.width + 8
     }
 
-    private var showingDeviceBand: Bool {
-        guard vm.hasNotch, vm.notchState == .closed, !coordinator.helloAnimationRunning else { return false }
-        switch closedActivity {
-        case .battery, .wifi, .bluetooth: return true
-        default: return false
-        }
-    }
-
     // Keep a continuous black edge below the physical camera housing.
     private var deviceBandHeight: CGFloat { compactBandHeight + 7 }
 
@@ -229,13 +221,6 @@ struct ContentView: View {
                 let mainLayout = NotchLayout()
                     .frame(width: notchWidth, height: notchHeight, alignment: .top)
                     .background(.black)
-                    .overlay {
-                        if showingDeviceBand {
-                            currentNotchShape
-                                .stroke(.white.opacity(0.16), lineWidth: 1)
-                                .allowsHitTesting(false)
-                        }
-                    }
                     .clipShape(currentNotchShape)
                     .shadow(color: glowColor, radius: 7, y: 4)
                     .contentShape(Rectangle())
