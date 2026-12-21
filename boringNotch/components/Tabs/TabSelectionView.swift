@@ -20,6 +20,7 @@ struct TabSelectionView: View {
     @Default(.boringShelf) private var boringShelf
     @Default(.showTodosTab) private var showTodosTab
     @Default(.systemActivityEnabled) private var systemActivityEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace var animation
 
     private var tabs: [TabModel] {
@@ -46,7 +47,7 @@ struct TabSelectionView: View {
         HStack(spacing: 0) {
             ForEach(tabs) { tab in
                 TabButton(label: tab.label, icon: tab.icon, selected: coordinator.currentView == tab.view) {
-                    withAnimation(.smooth) {
+                    withAnimation(reduceMotion ? nil : StandardAnimations.selection) {
                         coordinator.currentView = tab.view
                     }
                 }

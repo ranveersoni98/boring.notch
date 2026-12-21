@@ -18,6 +18,7 @@ struct ContentView: View {
     @ObservedObject var musicManager = MusicManager.shared
     @Default(.adaptiveAlbumGlow) private var albumGlow
     @Default(.focusIndicator) private var focusIndicator
+    @State private var hideCurrentTrack = false
     @State private var focused = false
     @State private var pointerInside = false
     @State private var hoverTask: Task<Void, Never>?
@@ -56,7 +57,7 @@ struct ContentView: View {
         }
 
         guard !vm.hideOnClosed else { return .idle }
-        if musicManager.hasTrack {
+        if musicManager.hasTrack && !hideCurrentTrack {
             if (peek.show && peek.type == .music && Defaults[.sneakPeekStyles] == .standard)
                 || (event.show && event.type == .music && Defaults[.sneakPeekStyles] == .inline) {
                 return .track
@@ -162,12 +163,17 @@ struct ContentView: View {
     }
 
     private var activityTransition: AnyTransition {
-        if reduceMotion { return .opacity }
-        return .scale(scale: 0.92, anchor: .top).combined(with: .opacity)
+        guard !reduceMotion, Defaults[.enableOpeningAnimation] else { return .identity }
+        // Let the shell resize while the outgoing content clears quickly.
+        let speed = max(0.1, Defaults[.animationSpeedMultiplier])
+        return .asymmetric(
+            insertion: .offset(y: -4).combined(with: .opacity),
+            removal: .opacity.animation(.easeOut(duration: 0.11 / speed))
+        )
     }
 
     // Use standardized animations from StandardAnimations enum
-    private let animationSpring = StandardAnimations.interactive
+    private var animationSpring: Animation? { reduceMotion ? nil : StandardAnimations.activity }
 
     // MARK: - Corner Radius Scaling
     private var cornerRadiusScaleFactor: CGFloat? {
@@ -219,9 +225,9 @@ struct ContentView: View {
     var body: some View {
         // Calculate scale based on gesture progress only
         let gestureScale: CGFloat = {
-            guard gestureProgress != 0 else { return 1.0 }
-            let scaleFactor = 1.0 + gestureProgress * 0.01
-            return max(0.6, scaleFactor)
+            guard !reduceMotion, gestureProgress != 0 else { return 1.0 }
+            let pull = min(1, max(-1, gestureProgress / 20))
+            return 1 + 0.06 * pull
         }()
         
         ZStack(alignment: .top) {
@@ -243,7 +249,6 @@ struct ContentView: View {
                 mainLayout
                     .animation(reduceMotion ? nil : animationSpring, value: closedActivity)
                     .animation(reduceMotion ? nil : (vm.notchState == .open ? StandardAnimations.open : StandardAnimations.close), value: vm.notchState)
-                    .animation(reduceMotion ? nil : .smooth, value: gestureProgress)
                     .onContinuousHover { phase in
                         switch phase {
                         case .active:
@@ -253,7 +258,11 @@ struct ContentView: View {
                         }
                     }
                     .onTapGesture {
-                        if vm.notchState == .closed { doOpen() }
+                        guard vm.notchState == .closed else { return }
+                        if closedActivity == .music || closedActivity == .track {
+                            coordinator.currentView = .home
+                        }
+                        doOpen()
                     }
                     .conditionalModifier(Defaults[.enableGestures]) { view in
                         view
@@ -320,17 +329,26 @@ struct ContentView: View {
                     }
                     .sensoryFeedback(.alignment, trigger: haptics)
                     .contextMenu {
+                        if vm.notchState == .closed {
+                            let event = coordinator.expandingView
+                            if event.show && event.isDeviceActivity && event.isEnabled && !isShowingSystemActivity {
+                                Button("Hide Live Activity") {
+                                    guard coordinator.expandingView.show,
+                                          coordinator.expandingView.hasSameSource(as: event) else { return }
+                                    coordinator.toggleExpandingView(status: false, type: event.type)
+                                }
+                            } else if closedActivity == .music || closedActivity == .track {
+                                Button("Hide Current Track") { hideCurrentTrack = true }
+                            } else if hideCurrentTrack {
+                                Button("Show Current Track") { hideCurrentTrack = false }
+                            }
+                        }
                         Button("Settings") {
                             DispatchQueue.main.async {
                                 SettingsWindowController.shared.showWindow()
                             }
                         }
                         .keyboardShortcut(KeyEquivalent(","), modifiers: .command)
-                        //                    Button("Edit") { // Doesnt work....
-                        //                        let dn = DynamicNotch(content: EditPanelView())
-                        //                        dn.toggle()
-                        //                    }
-                        //                    .keyboardShortcut("E", modifiers: .command)
                     }
                     .overlay {
                         ChargingEdge(shape: currentNotchShape)
@@ -353,11 +371,10 @@ struct ContentView: View {
         .ignoresSafeArea(.all)
         .compositingGroup()
         .scaleEffect(
-            x: gestureScale,
+            x: 1 + (gestureScale - 1) * 0.45,
             y: gestureScale,
             anchor: .top
         )
-        .animation(.smooth, value: gestureProgress)
         .background(dragDetector)
         .task(id: focusIndicator) {
             focused = false
@@ -368,6 +385,8 @@ struct ContentView: View {
                 try? await Task.sleep(for: .seconds(5), tolerance: .seconds(1))
             }
         }
+        .onChange(of: musicManager.songTitle) { hideCurrentTrack = false }
+        .onChange(of: musicManager.artistName) { hideCurrentTrack = false }
         .onChange(of: albumGlow) { _, enabled in
             if enabled { musicManager.calculateAverageColor() }
         }
@@ -432,7 +451,7 @@ struct ContentView: View {
                 .padding(.horizontal, 31)
                 .padding(.bottom, 12)
                 .frame(height: vm.notchSize.height, alignment: .top)
-                .opacity(1 - min(abs(gestureProgress) * 0.1, 0.3))
+                .opacity(reduceMotion ? 1 : 1 - min(abs(gestureProgress) * 0.006, 0.12))
                 .transition(activityTransition)
             } else {
                 switch closedActivity {
@@ -547,7 +566,7 @@ struct ContentView: View {
     @discardableResult
     private func doOpen() -> Bool {
         var didOpen = false
-        withAnimation(animationSpring) {
+        withAnimation(reduceMotion ? nil : StandardAnimations.open) {
             didOpen = vm.open()
         }
         return didOpen
@@ -635,9 +654,7 @@ struct ContentView: View {
             return
         }
 
-        withAnimation(animationSpring) {
-            gestureProgress = (translation / Defaults[.gestureSensitivity]) * 20
-        }
+        gestureProgress = (translation / Defaults[.gestureSensitivity]) * 20
 
         if translation > Defaults[.gestureSensitivity] {
             if Defaults[.enableHaptics] {
@@ -661,9 +678,7 @@ struct ContentView: View {
         }
         guard vm.notchState == .open && !vm.isHoveringCalendar && !vm.isHoveringTodos else { return }
 
-        withAnimation(animationSpring) {
-            gestureProgress = (translation / Defaults[.gestureSensitivity]) * -20
-        }
+        gestureProgress = (translation / Defaults[.gestureSensitivity]) * -20
 
         if phase == .ended {
             withAnimation(animationSpring) {
