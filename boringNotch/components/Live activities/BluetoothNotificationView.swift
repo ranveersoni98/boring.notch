@@ -16,13 +16,13 @@ struct BluetoothNotificationView: View {
         let lowercasedName = deviceName.lowercased()
 
         if lowercasedName.contains("airpods max") {
-            return isConnected ? "airpodsmax" : "headphones"
+            return "airpodsmax"
         }
         if lowercasedName.contains("airpods pro") {
-            return isConnected ? "airpodspro" : "headphones"
+            return "airpodspro"
         }
         if lowercasedName.contains("airpods") {
-            return isConnected ? "airpods" : "headphones"
+            return "airpods"
         }
         if lowercasedName.contains("beats") || lowercasedName.contains("headphone") {
             return "headphones"
@@ -33,13 +33,6 @@ struct BluetoothNotificationView: View {
     }
 
     var body: some View {
-        NotchActivityRow(
-            icon: symbolName,
-            tint: isConnected ? .blue : .orange,
-            title: deviceName.isEmpty ? Text("Bluetooth Device") : Text(deviceName),
-            subtitle: Text(isConnected ? "Connected" : "Disconnected")
-        ) {
-            EmptyView()
-        }
+        Image(systemName: symbolName)
     }
 }

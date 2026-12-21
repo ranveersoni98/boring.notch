@@ -1,110 +1,115 @@
-//
-//  WiFiNotificationView.swift
-//  boringNotch
-//
-//  Created by Antigravity on 2026-08-31.
-//
-
 import Defaults
 import SwiftUI
-
-struct WiFiNotificationView: View {
-    var isConnected: Bool
-    var ssid: String
-
-    var body: some View {
-        NotchActivityRow(
-            icon: isConnected ? "wifi" : "wifi.slash",
-            tint: isConnected ? .blue : .orange,
-            title: isConnected && !ssid.isEmpty ? Text(ssid) : Text("Wi-Fi"),
-            subtitle: Text(isConnected ? "Connected" : "Disconnected")
-        ) {
-            EmptyView()
-        }
-    }
-}
-
-struct NotchActivityRow<Trailing: View>: View {
-    let icon: String
-    let tint: Color
-    let title: Text
-    var subtitle: Text? = nil
-    @ViewBuilder var trailing: () -> Trailing
-
-    var body: some View {
-        HStack(spacing: 9) {
-            Image(systemName: icon)
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(tint)
-                .frame(width: 28, height: 28)
-                .contentTransition(.symbolEffect(.automatic))
-                .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 2) {
-                title.font(.system(size: 12, weight: .semibold))
-                subtitle?
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.secondary)
-            }
-            .lineLimit(1)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityElement(children: .combine)
-
-            trailing()
-        }
-        .foregroundStyle(.white)
-    }
-}
 
 struct NotchDeviceActivityView: View {
     let event: ExpandedItem
     var compact = false
-    @ObservedObject private var batteryModel = BatteryStatusViewModel.shared
+    var cameraGap: CGFloat = 0
+    var bandHeight: CGFloat = 0
+    @ObservedObject private var battery = BatteryStatusViewModel.shared
+
+    private var connected: Bool { event.value == 1 }
 
     var body: some View {
-        switch event.type {
-        case .battery:
-            let status = event.batteryStatus
-            NotchActivityRow(
-                icon: status?.icon ?? batteryModel.statusIcon,
-                tint: status?.color ?? batteryModel.statusColor,
-                title: Text(status?.text ?? batteryModel.statusText),
-                subtitle: Defaults[.showChargingWattage] && batteryModel.isPluggedIn && batteryModel.maxAdapterWatts > 0
-                    ? Text("\(batteryModel.maxAdapterWatts)W adapter") : nil
-            ) {
-                HStack(spacing: 6) {
-                    if Defaults[.showBatteryPercentage] {
-                        Text("\(Int(batteryModel.levelBattery))%")
-                            .font(.system(size: 14, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(status?.color ?? batteryModel.statusColor)
-                            .contentTransition(.numericText())
+        Group {
+            if cameraGap > 0 {
+                VStack(spacing: 0) {
+                    HStack(spacing: 0) {
+                        leading.frame(maxWidth: .infinity)
+                        Color.clear.frame(width: cameraGap)
+                        trailing.frame(maxWidth: .infinity)
                     }
-                    if !compact {
-                        BatteryView(
-                            levelBattery: batteryModel.levelBattery,
-                            isPluggedIn: batteryModel.isPluggedIn,
-                            isCharging: batteryModel.isCharging,
-                            isInLowPowerMode: batteryModel.isInLowPowerMode,
-                            batteryWidth: 28,
-                            isForNotification: true
-                        )
+                    .padding(.horizontal, 8)
+                    .frame(height: bandHeight)
+
+                    HStack(spacing: 7) {
+                        title
+                        detail.layoutPriority(1)
                     }
+                    .padding(.horizontal, 20)
+                    .frame(height: 18)
+                    .padding(.bottom, 8)
                 }
-                .fixedSize()
-                .padding(.trailing, 2)
+            } else {
+                HStack(spacing: 8) {
+                    leading
+                    VStack(alignment: .leading, spacing: 1) {
+                        title
+                        detail
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    trailing
+                }
+                .padding(.horizontal, compact ? 0 : 18)
             }
-        case .wifi:
-            WiFiNotificationView(
-                isConnected: event.value == 1,
-                ssid: event.deviceName
+        }
+        .foregroundStyle(.white)
+        .font(.system(size: compact ? 12 : 13, weight: .semibold))
+        .lineLimit(1)
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private var leading: some View {
+        if event.type == .battery && Defaults[.showBatteryPercentage] {
+            Text("\(Int(battery.levelBattery))%")
+                .monospacedDigit()
+                .contentTransition(.numericText())
+                .fixedSize()
+        } else {
+            Group {
+                switch event.type {
+                case .battery:
+                    Image(systemName: event.batteryStatus?.icon ?? battery.statusIcon)
+                case .bluetooth:
+                    BluetoothNotificationView(isConnected: connected, deviceName: event.deviceName)
+                default:
+                    Image(systemName: connected ? "wifi" : "wifi.slash")
+                }
+            }
+            .font(.system(size: compact ? 15 : 17, weight: .medium))
+            .accessibilityHidden(true)
+        }
+    }
+
+    @ViewBuilder private var title: some View {
+        if event.type == .battery {
+            Text(event.batteryStatus?.text ?? battery.statusText)
+        } else if !event.deviceName.isEmpty {
+            Text(verbatim: event.deviceName).truncationMode(.middle)
+        } else {
+            Text(event.type == .wifi ? "Wi-Fi" : "Bluetooth")
+        }
+    }
+
+    @ViewBuilder private var detail: some View {
+        Group {
+            if event.type != .battery {
+                Text(connected ? "Connected" : "Disconnected")
+            } else if Defaults[.showChargingWattage] && battery.isPluggedIn && battery.maxAdapterWatts > 0 {
+                Text("\(battery.maxAdapterWatts) W")
+            }
+        }
+        .font(.system(size: compact ? 10 : 12, weight: .medium))
+        .foregroundStyle(.white.opacity(0.64))
+    }
+
+    @ViewBuilder private var trailing: some View {
+        if event.type == .battery {
+            BatteryView(
+                levelBattery: battery.levelBattery,
+                isPluggedIn: battery.isPluggedIn,
+                isCharging: battery.isCharging,
+                isInLowPowerMode: battery.isInLowPowerMode,
+                batteryWidth: 28,
+                isForNotification: true
             )
-        case .bluetooth:
-            BluetoothNotificationView(
-                isConnected: event.value == 1,
-                deviceName: event.deviceName
-            )
-        default:
-            EmptyView()
+            .fixedSize()
+        } else {
+            Image(systemName: connected ? "checkmark.circle.fill" : "minus.circle.fill")
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(.black, connected ? Color.green : Color.orange)
+                .font(.system(size: compact ? 14 : 17, weight: .semibold))
+                .accessibilityHidden(true)
         }
     }
 }

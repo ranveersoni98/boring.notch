@@ -88,15 +88,14 @@ struct ContentView: View {
         switch closedActivity {
         case .idle: width = vm.closedNotchSize.width + 2 * topCornerRadius
         case .face, .music, .track: width = accessoryGap + 2 * (accessorySize + 16)
-        case .battery, .wifi, .bluetooth: width = max(264, vm.closedNotchSize.width + 40)
+        case .battery, .wifi, .bluetooth: width = vm.hasNotch ? accessoryGap + 120 : 264
         case .system: width = Defaults[.inlineOSD] ? 270 : 322
         }
         return max(vm.closedNotchSize.width, width) + (isHovering ? 8 : 0)
     }
 
     private var detailRowHeight: CGFloat {
-        if case .system = closedActivity { return Defaults[.inlineOSD] ? 30 : 38 }
-        return 32
+        Defaults[.inlineOSD] ? 30 : 38
     }
 
     private var detailRowTop: CGFloat {
@@ -111,7 +110,8 @@ struct ContentView: View {
         case .idle: return idleHeight + (isHovering && !isNotchHeightZero ? 4 : 0)
         case .face, .music: return compactBandHeight + (isHovering ? 4 : 0)
         case .track: return compactBandHeight + 40
-        case .system, .battery, .wifi, .bluetooth: return detailRowTop + detailRowHeight + 10
+        case .system: return detailRowTop + detailRowHeight + 10
+        case .battery, .wifi, .bluetooth: return vm.hasNotch ? compactBandHeight + 26 : 44
         }
     }
 
@@ -385,7 +385,15 @@ struct ContentView: View {
                 case .music, .track:
                     musicLiveActivity(showTrack: closedActivity == .track)
                         .transition(activityTransition)
-                case .system, .battery, .wifi, .bluetooth:
+                case .battery, .wifi, .bluetooth:
+                    NotchDeviceActivityView(
+                        event: coordinator.expandingView,
+                        cameraGap: vm.hasNotch ? accessoryGap : 0,
+                        bandHeight: compactBandHeight
+                    )
+                    .id(closedActivity)
+                    .transition(activityTransition)
+                case .system:
                     detailRow
                         .frame(height: detailRowHeight)
                         .id(closedActivity)
@@ -402,21 +410,14 @@ struct ContentView: View {
     @ViewBuilder
     private var detailRow: some View {
         let peek = coordinator.binding(for: vm.screenUUID)
-        switch closedActivity {
-        case .battery, .wifi, .bluetooth:
-            NotchDeviceActivityView(event: coordinator.expandingView)
-        case .system:
-            OpenNotchOSD(
-                type: peek.type,
-                value: peek.value,
-                icon: peek.icon,
-                accent: peek.accent,
-                compact: Defaults[.inlineOSD],
-                isClosedActivity: true
-            )
-        default:
-            EmptyView()
-        }
+        OpenNotchOSD(
+            type: peek.type,
+            value: peek.value,
+            icon: peek.icon,
+            accent: peek.accent,
+            compact: Defaults[.inlineOSD],
+            isClosedActivity: true
+        )
     }
 
     private func musicLiveActivity(showTrack: Bool) -> some View {
