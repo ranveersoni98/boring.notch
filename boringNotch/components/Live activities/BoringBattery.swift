@@ -132,16 +132,23 @@ struct BatteryMenuView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
 
-            HStack {
-                Text("Battery Status")
-                    .font(.headline)
-                    .fontWeight(.semibold)
-                Spacer()
-                Text("\(Int(levelBattery))%")
-                    .font(.headline)
-                    .fontWeight(.semibold)
+            VStack(spacing: 10) {
+                HStack {
+                    Label("Battery", systemImage: isCharging ? "bolt.fill" : "battery.100")
+                        .font(.headline)
+                    Spacer()
+                    Text("\(Int(levelBattery))%")
+                        .font(.system(.title2, design: .rounded, weight: .semibold))
+                        .monospacedDigit()
+                        .contentTransition(.numericText())
+                }
+                ProgressView(value: Double(levelBattery), total: 100)
+                    .tint(isInLowPowerMode ? .yellow : isCharging ? .green : .accentColor)
+                    .accessibilityLabel("Battery level")
             }
-            
+            .padding(14)
+            .notchGlass(in: RoundedRectangle(cornerRadius: 18))
+
             VStack(alignment: .leading, spacing: 8) {
                 if let maxCapacity {
                     Text("Max Capacity: \(Int(maxCapacity))%")
@@ -188,17 +195,13 @@ struct BatteryMenuView: View {
                 }
                     
             }
-            .padding(.vertical, 8)
-
-            Divider().background(Color.white)
+            .padding(.horizontal, 5)
 
             Button(action: openBatteryPreferences) {
                 Label("Battery Settings", systemImage: "gearshape")
-                    .fontWeight(.regular)
+                    .frame(maxWidth: .infinity)
             }
-            .frame(maxWidth: .infinity)
-            .buttonStyle(.plain)
-            .padding(.vertical, 8)
+            .notchActionStyle()
         }
         .padding()
         .frame(width: 280)
@@ -241,7 +244,7 @@ struct BoringBatteryView: View {
                 showPopupMenu.toggle()
             }
         }) {
-            HStack {
+            HStack(spacing: 5) {
                 if Defaults[.showBatteryPercentage] {
                     Text("\(Int32(levelBattery))%")
                         .font(.callout)
@@ -256,6 +259,10 @@ struct BoringBatteryView: View {
                     isForNotification: isForNotification
                 )
             }
+            .padding(.horizontal, 7)
+            .frame(height: 28)
+            .notchGlass(in: Capsule(), tint: isCharging ? .green.opacity(0.12) : nil, interactive: true)
+            .contentShape(Capsule())
         }
         .buttonStyle(ScaleButtonStyle())
         .popover(

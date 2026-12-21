@@ -9,6 +9,26 @@ import Defaults
 import SwiftUI
 import IOKit.pwr_mgt
 
+extension View {
+    @ViewBuilder
+    func notchGlass<S: Shape>(in shape: S, tint: Color? = nil, interactive: Bool = false) -> some View {
+        if #available(macOS 26, *) {
+            glassEffect(.regular.tint(tint).interactive(interactive), in: shape)
+        } else {
+            background(tint ?? .white.opacity(0.09), in: shape)
+        }
+    }
+
+    @ViewBuilder
+    func notchActionStyle() -> some View {
+        if #available(macOS 26, *) {
+            buttonStyle(.glass)
+        } else {
+            buttonStyle(.bordered)
+        }
+    }
+}
+
 struct BoringHeader: View {
     @Environment(\.openSettings) private var openSettings
     var focused = false
@@ -53,7 +73,7 @@ struct BoringHeader: View {
                 .frame(maxWidth: 180)
                 .transition(.opacity)
         } else {
-            HStack(spacing: 4) {
+            HStack(spacing: focused ? 2 : 4) {
                 if focused {
                     Image(systemName: "moon.fill")
                         .foregroundStyle(.indigo)
@@ -174,30 +194,47 @@ struct KeepAwakeControl: View {
         } label: {
             Image(systemName: manager.isActive ? "cup.and.saucer.fill" : "cup.and.saucer")
                 .foregroundStyle(manager.isActive ? Color.orange : Color.white)
-                .frame(width: 30, height: 30)
+                .frame(width: 28, height: 28)
+                .notchGlass(in: Circle(), tint: manager.isActive ? .orange.opacity(0.22) : nil, interactive: true)
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .help(manager.isActive ? "Keep Awake is on" : "Keep Awake")
         .accessibilityLabel(manager.isActive ? "Keep Awake, on" : "Keep Awake, off")
         .popover(isPresented: $isPresented, arrowEdge: .bottom) {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Label("Keep Awake", systemImage: "cup.and.saucer.fill")
+                        .font(.headline)
+                    Spacer()
+                    if manager.isActive {
+                        Button("Turn Off") {
+                            manager.stop()
+                            isPresented = manager.errorMessage != nil
+                        }
+                        .notchActionStyle()
+                    }
+                }
                 if manager.isActive {
                     if let endDate = manager.endDate {
                         Text("Awake until \(endDate.formatted(date: .omitted, time: .shortened))")
                     } else {
                         Text("Awake until you turn it off or quit")
                     }
-                    Button("Turn Off") {
-                        manager.stop()
-                        isPresented = manager.errorMessage != nil
-                    }
-                    Divider()
                 }
-
-                Button("Keep Awake for 15 Minutes") { start(minutes: 15) }
-                Button("Keep Awake for 30 Minutes") { start(minutes: 30) }
-                Button("Keep Awake for 1 Hour") { start(minutes: 60) }
-                Button("Keep Awake Indefinitely") { start(minutes: nil) }
+                HStack(spacing: 6) {
+                    Button("15 min") { start(minutes: 15) }
+                    Button("30 min") { start(minutes: 30) }
+                    Button("1 hour") { start(minutes: 60) }
+                }
+                .notchActionStyle()
+                Button {
+                    start(minutes: nil)
+                } label: {
+                    Label("Keep Awake Indefinitely", systemImage: "infinity")
+                        .frame(maxWidth: .infinity)
+                }
+                .notchActionStyle()
                 if let error = manager.errorMessage {
                     Text(error)
                         .font(.caption)
@@ -207,8 +244,9 @@ struct KeepAwakeControl: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            .frame(width: 220, alignment: .leading)
-            .padding(12)
+            .frame(minWidth: 236, alignment: .leading)
+            .fixedSize(horizontal: true, vertical: true)
+            .padding(16)
         }
         .onChange(of: isPresented) { _, presented in
             vm.isKeepAwakePopoverActive = presented

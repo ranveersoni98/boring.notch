@@ -96,7 +96,7 @@ struct SystemActivityView: View {
                     showsDisclosure: true,
                     isSelected: selected
                 )
-                .contentShape(RoundedRectangle(cornerRadius: 12))
+                .contentShape(RoundedRectangle(cornerRadius: 22))
             }
             .buttonStyle(.plain)
             .matchedGeometryEffect(id: gauge.id, in: gaugeAnimation)
@@ -271,6 +271,7 @@ private struct CompactMetricGauge: View {
         .padding(.horizontal, 4)
         .padding(.vertical, 2)
         .frame(maxWidth: 104)
+        .notchGlass(in: RoundedRectangle(cornerRadius: 16), tint: gauge.color.opacity(0.055))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(gauge.title)
         .accessibilityValue(gauge.valueText)
@@ -415,7 +416,7 @@ private struct MetricGaugeCard: View {
                     progress: progress,
                     valueText: valueText,
                     color: color,
-                    lineWidth: 8,
+                    lineWidth: 6,
                     valueFontSize: 16
                 )
 
@@ -432,7 +433,7 @@ private struct MetricGaugeCard: View {
             .frame(width: 78, height: 78)
 
             Text(detail)
-                .font(.system(size: 8, weight: .medium, design: .rounded))
+                .font(.system(size: 10, weight: .medium, design: .rounded))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
@@ -444,13 +445,14 @@ private struct MetricGaugeCard: View {
                 Image(systemName: isSelected ? "chevron.left" : "chevron.right")
                     .font(.system(size: 8, weight: .bold))
                     .foregroundStyle(isSelected ? color : .secondary)
-                    .padding(7)
+                    .padding(11)
             }
         }
-        .overlay {
-            RoundedRectangle(cornerRadius: 12)
-                .stroke(isSelected ? color.opacity(0.55) : .clear, lineWidth: 1)
-        }
+        .notchGlass(
+            in: RoundedRectangle(cornerRadius: 22, style: .continuous),
+            tint: color.opacity(isSelected ? 0.2 : 0.065),
+            interactive: showsDisclosure
+        )
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
         .accessibilityValue(valueText)
@@ -509,7 +511,7 @@ private struct ProcessListView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
+        .notchGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 12)
                 .stroke(Color.white.opacity(0.08), lineWidth: 1)
@@ -662,7 +664,7 @@ private struct ArcGauge: View {
             Circle()
                 .trim(from: 0, to: 0.75 * progress)
                 .stroke(
-                    color,
+                    color.gradient,
                     style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
                 )
                 .rotationEffect(.degrees(135))
