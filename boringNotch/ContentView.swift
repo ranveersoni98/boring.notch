@@ -80,6 +80,17 @@ struct ContentView: View {
         vm.closedNotchSize.width + 8
     }
 
+    private var showingDeviceBand: Bool {
+        guard vm.hasNotch, vm.notchState == .closed, !coordinator.helloAnimationRunning else { return false }
+        switch closedActivity {
+        case .battery, .wifi, .bluetooth: return true
+        default: return false
+        }
+    }
+
+    // Keep a continuous black edge below the physical camera housing.
+    private var deviceBandHeight: CGFloat { compactBandHeight + 7 }
+
     private var notchWidth: CGFloat {
         if vm.notchState == .open { return vm.notchSize.width }
         if coordinator.helloAnimationRunning { return max(260, vm.closedNotchSize.width) }
@@ -88,7 +99,7 @@ struct ContentView: View {
         switch closedActivity {
         case .idle: width = vm.closedNotchSize.width + 2 * topCornerRadius
         case .face, .music, .track: width = accessoryGap + 2 * (accessorySize + 16)
-        case .battery, .wifi, .bluetooth: width = vm.hasNotch ? accessoryGap + 244 : 264
+        case .battery, .wifi, .bluetooth: width = vm.hasNotch ? accessoryGap + 188 : 264
         case .system: width = Defaults[.inlineOSD] ? 270 : 322
         }
         return max(vm.closedNotchSize.width, width) + (isHovering ? 8 : 0)
@@ -111,7 +122,7 @@ struct ContentView: View {
         case .face, .music: return compactBandHeight + (isHovering ? 4 : 0)
         case .track: return compactBandHeight + 40
         case .system: return detailRowTop + detailRowHeight + 10
-        case .battery, .wifi, .bluetooth: return vm.hasNotch ? compactBandHeight : 44
+        case .battery, .wifi, .bluetooth: return vm.hasNotch ? deviceBandHeight : 44
         }
     }
 
@@ -188,6 +199,13 @@ struct ContentView: View {
                 let mainLayout = NotchLayout()
                     .frame(width: notchWidth, height: notchHeight, alignment: .top)
                     .background(.black)
+                    .overlay {
+                        if showingDeviceBand {
+                            currentNotchShape
+                                .stroke(.white.opacity(0.16), lineWidth: 1)
+                                .allowsHitTesting(false)
+                        }
+                    }
                     .clipShape(currentNotchShape)
                     .contentShape(Rectangle())
                     .shadow(
@@ -389,7 +407,7 @@ struct ContentView: View {
                     NotchDeviceActivityView(
                         event: coordinator.expandingView,
                         cameraGap: vm.hasNotch ? accessoryGap : 0,
-                        bandHeight: compactBandHeight
+                        bandHeight: deviceBandHeight
                     )
                     .id(closedActivity)
                     .transition(activityTransition)
