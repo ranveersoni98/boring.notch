@@ -81,6 +81,7 @@ struct NotchDeviceActivityView: View {
     @ViewBuilder private var leading: some View {
         if event.type == .battery && Defaults[.showBatteryPercentage] {
             Text("\(Int(battery.levelBattery))%")
+                .font(.callout)
                 .monospacedDigit()
                 .contentTransition(.numericText())
                 .fixedSize()
@@ -129,7 +130,7 @@ struct NotchDeviceActivityView: View {
                 isPluggedIn: battery.isPluggedIn,
                 isCharging: battery.isCharging,
                 isInLowPowerMode: battery.isInLowPowerMode,
-                batteryWidth: 28,
+                batteryWidth: compact ? 28 : 30,
                 isForNotification: true
             )
             .fixedSize()

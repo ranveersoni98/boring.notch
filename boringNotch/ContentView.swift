@@ -110,8 +110,16 @@ struct ContentView: View {
         vm.closedNotchSize.width + 8
     }
 
-    // Keep a continuous black edge below the physical camera housing.
-    private var deviceBandHeight: CGFloat { compactBandHeight + 7 }
+    // Leave the underlying window's top separator visible across its full width.
+    private var deviceBandHeight: CGFloat { vm.menuBarClearance }
+
+    private var isMenuBarAlert: Bool {
+        guard vm.hasNotch, vm.notchState == .closed, !coordinator.helloAnimationRunning else { return false }
+        switch closedActivity {
+        case .battery, .wifi, .bluetooth: return true
+        default: return false
+        }
+    }
 
     private var notchWidth: CGFloat {
         if vm.notchState == .open { return vm.notchSize.width }
@@ -225,7 +233,7 @@ struct ContentView: View {
                     .shadow(color: glowColor, radius: 7, y: 4)
                     .contentShape(Rectangle())
                     .shadow(
-                        color: Defaults[.enableShadow]
+                        color: Defaults[.enableShadow] && !isMenuBarAlert
                             && (vm.notchState == .open || isHovering || closedActivity != .idle)
                             ? .black.opacity(0.65) : .clear,
                         radius: 6, y: 3
@@ -326,6 +334,7 @@ struct ContentView: View {
                     }
                     .overlay {
                         ChargingEdge(shape: currentNotchShape)
+                            .clipped()
                             .allowsHitTesting(false)
                     }
                     .overlay(alignment: .top) {
