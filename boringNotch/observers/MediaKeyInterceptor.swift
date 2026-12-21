@@ -69,6 +69,8 @@ final class MediaKeyInterceptor {
             }
         }
 
+        guard !Task.isCancelled, Defaults[.osdReplacement] else { return }
+
         if let eventTap, isTapActive {
             CGEvent.tapEnable(tap: eventTap, enable: true)
             return
@@ -143,7 +145,7 @@ final class MediaKeyInterceptor {
 
     private func handleEvent(_ cgEvent: CGEvent) -> Unmanaged<CGEvent>? {
         // Ensure the CGEvent has a valid type before converting to NSEvent
-        guard cgEvent.type != .null else {
+        guard Defaults[.osdReplacement], cgEvent.type != .null else {
             return Unmanaged.passUnretained(cgEvent)
         }
 
@@ -207,7 +209,14 @@ final class MediaKeyInterceptor {
             }
         }
 
-        // Handle normal key press
+        // Fixed-volume outputs still get the system's volume feedback.
+        switch keyType {
+        case .soundUp, .soundDown, .mute:
+            guard VolumeManager.shared.canChangeVolume else { return Unmanaged.passUnretained(cgEvent) }
+        default:
+            break
+        }
+
         handleKeyPress(keyType: keyType, option: option, shift: shift, command: command)
         return nil
     }
@@ -311,7 +320,7 @@ final class MediaKeyInterceptor {
         Task { @MainActor in
             switch keyType {
             case .soundUp, .soundDown, .mute:
-                let v = VolumeManager.shared.rawVolume
+                let v = VolumeManager.shared.displayedVolume
                 BoringViewCoordinator.shared.toggleSneakPeek(status: true, type: .volume, value: CGFloat(v))
             case .brightnessUp, .brightnessDown:
                 if command {

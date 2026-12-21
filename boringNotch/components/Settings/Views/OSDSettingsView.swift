@@ -27,7 +27,7 @@ struct OSDSettings: View {
                 }
                 if osdReplacementDefault {
                     Defaults.Toggle(key: .inlineOSD) {
-                        Text("Use inline style")
+                        Text("Use compact style")
                     }
                 }
             }

@@ -10,7 +10,7 @@ import Combine
 import Defaults
 import SwiftUI
 
-enum SneakContentType {
+enum SneakContentType: Hashable {
     case brightness
     case volume
     case backlight
@@ -20,6 +20,13 @@ enum SneakContentType {
     case download
     case wifi
     case bluetooth
+
+    var isSystemControl: Bool {
+        switch self {
+        case .volume, .brightness, .backlight, .mic: true
+        default: false
+        }
+    }
 }
 
 struct sneakPeek {
@@ -48,6 +55,29 @@ struct ExpandedItem {
     var type: SneakContentType = .battery
     var value: CGFloat = 0
     var browser: BrowserType = .chromium
+    var deviceName = ""
+    var deviceIdentifier: String?
+    var batteryStatus: BatteryStatusViewModel.LastStatus?
+
+    var isDeviceActivity: Bool {
+        switch type {
+        case .battery, .wifi, .bluetooth: true
+        default: false
+        }
+    }
+
+    func hasSameSource(as other: ExpandedItem) -> Bool {
+        type == other.type && deviceIdentifier == other.deviceIdentifier
+    }
+
+    var isEnabled: Bool {
+        switch type {
+        case .battery: Defaults[.showPowerStatusNotifications]
+        case .wifi: Defaults[.showWiFiNotifications]
+        case .bluetooth: Defaults[.showBluetoothNotifications]
+        default: true
+        }
+    }
 }
 
 @MainActor
@@ -56,8 +86,6 @@ class BoringViewCoordinator: ObservableObject {
 
     @Published var currentView: NotchViews = .home
     @Published var helloAnimationRunning: Bool = false
-    private var sneakPeekDispatch: DispatchWorkItem?
-    private var expandingViewDispatch: DispatchWorkItem?
     private var osdEnableTask: Task<Void, Never>?
 
     @AppStorage("firstLaunch") var firstLaunch: Bool = true
@@ -222,63 +250,33 @@ class BoringViewCoordinator: ObservableObject {
     
     // Dictionary to hold hide tasks for each screen UUID
     private var sneakPeekTasks: [String: Task<Void, Never>] = [:]
+    private var interactingSystemControls: [String: SneakContentType] = [:]
     
-    // Default duration
-    private var defaultSneakPeekDuration: TimeInterval = 1.5
-
     func toggleSneakPeek(
         status: Bool, type: SneakContentType, duration: TimeInterval = 1.5, value: CGFloat = 0,
         icon: String = "", accent: Color? = nil, targetScreenUUID: String? = nil
     ) {
-        if type != .music {
-            // close()
-            if !Defaults[.osdReplacement] {
-                return
+        guard type == .music || Defaults[.osdReplacement] else { return }
+        let screenUUIDs = targetScreenUUID.map { [$0] } ?? NSScreen.screens.compactMap(\.displayUUID)
+        for uuid in screenUUIDs {
+            let current = sneakPeekStates[uuid]
+            if !status && current?.type != type { continue }
+            if status && type == .music && current?.show == true && current?.type.isSystemControl == true {
+                continue
             }
-        }
-        
-        Task { @MainActor in
-            // Helper to update state for a specific UUID
-            @MainActor
-            func updateState(for uuid: String) {
-                // If we don't have a state for this screen yet, initialize it
-                var state = self.sneakPeekStates[uuid] ?? sneakPeek(targetScreenUUID: uuid)
-                
-                withAnimation(.smooth) {
-                    state.show = status
-                    state.type = type
-                    state.value = value
-                    state.icon = icon
-                    state.accent = accent
-                    state.targetScreenUUID = uuid // Ensure UUID is set
-                    self.sneakPeekStates[uuid] = state
-                }
-                
-                if status {
-                    self.scheduleSneakPeekHide(for: uuid, duration: duration)
-                } else {
-                    self.sneakPeekTasks[uuid]?.cancel()
-                    self.sneakPeekTasks[uuid] = nil
-                }
+
+            withAnimation(StandardAnimations.interactive) {
+                sneakPeekStates[uuid] = sneakPeek(
+                    show: status, type: type, value: value, icon: icon, accent: accent, targetScreenUUID: uuid
+                )
             }
-            
-            if let targetUUID = targetScreenUUID {
-                // Update specific screen
-                updateState(for: targetUUID)
+
+            if status && interactingSystemControls[uuid] != type {
+                interactingSystemControls[uuid] = nil
+                scheduleSneakPeekHide(for: uuid, duration: duration)
             } else {
-                // Update ALL connected screens + the main screen as fallback
-                // We use known screen UUIDs from NSScreen
-                let screens = NSScreen.screens.compactMap { $0.displayUUID }
-                if screens.isEmpty {
-                    // Fallback if no screens detected (unlikely in UI app but safe)
-                     if let mainUUID = NSScreen.main?.displayUUID {
-                         updateState(for: mainUUID)
-                     }
-                } else {
-                    for uuid in screens {
-                        updateState(for: uuid)
-                    }
-                }
+                sneakPeekTasks.removeValue(forKey: uuid)?.cancel()
+                if !status { interactingSystemControls[uuid] = nil }
             }
         }
 
@@ -306,6 +304,9 @@ class BoringViewCoordinator: ObservableObject {
 
         let brightness = Defaults[.osdBrightnessSource]
         let volume = Defaults[.osdVolumeSource]
+
+        // Observe native volume changes even when the media-key tap cannot start.
+        _ = VolumeManager.shared
 
         Task { @MainActor in
             await MediaKeyInterceptor.shared.start(promptIfNeeded: false)
@@ -356,6 +357,20 @@ class BoringViewCoordinator: ObservableObject {
         )
     }
 
+    func setSystemControlInteraction(_ isInteracting: Bool, type: SneakContentType, on screenUUID: String?) {
+        guard let uuid = screenUUID, type.isSystemControl else { return }
+        let isVisible = sneakPeekStates[uuid]?.show == true && sneakPeekStates[uuid]?.type == type
+
+        if isInteracting {
+            guard isVisible else { return }
+            interactingSystemControls[uuid] = type
+            sneakPeekTasks.removeValue(forKey: uuid)?.cancel()
+        } else if interactingSystemControls[uuid] == type {
+            interactingSystemControls[uuid] = nil
+            if isVisible { scheduleSneakPeekHide(for: uuid, duration: 1.5) }
+        }
+    }
+
     private func scheduleSneakPeekHide(for screenUUID: String, duration: TimeInterval) {
         sneakPeekTasks[screenUUID]?.cancel()
 
@@ -363,18 +378,10 @@ class BoringViewCoordinator: ObservableObject {
             try? await Task.sleep(for: .seconds(duration))
             guard let self = self, !Task.isCancelled else { return }
             
-            await MainActor.run {
-                withAnimation {
-                    // We only want to hide it, not reset everything instantly which might cause glitches
-                    if var state = self.sneakPeekStates[screenUUID] {
-                         state.show = false
-                         // Optional: reset type to something default if needed, but keeping last state is often fine until next show
-                         // keeping original logic:
-                         state.type = .music 
-                         self.sneakPeekStates[screenUUID] = state
-                    }
-                }
+            withAnimation(StandardAnimations.interactive) {
+                self.sneakPeekStates[screenUUID]?.show = false
             }
+            self.sneakPeekTasks[screenUUID] = nil
         }
     }
 
@@ -382,37 +389,74 @@ class BoringViewCoordinator: ObservableObject {
         status: Bool,
         type: SneakContentType,
         value: CGFloat = 0,
-        browser: BrowserType = .chromium
+        browser: BrowserType = .chromium,
+        deviceName: String = "",
+        deviceIdentifier: String? = nil,
+        batteryStatus: BatteryStatusViewModel.LastStatus? = nil
     ) {
-        Task { @MainActor in
-            withAnimation(.smooth) {
-                self.expandingView.show = status
-                self.expandingView.type = type
-                self.expandingView.value = value
-                self.expandingView.browser = browser
+        if !status {
+            guard expandingView.type == type else { return }
+            showNextExpandedItem()
+            return
+        }
+
+        let item = ExpandedItem(
+            show: true, type: type, value: value, browser: browser,
+            deviceName: deviceName, deviceIdentifier: deviceIdentifier, batteryStatus: batteryStatus
+        )
+        guard item.isEnabled else { return }
+
+        if expandingView.show && expandingView.type != .music {
+            guard type != .music else { return }
+
+            if !expandingView.hasSameSource(as: item) {
+                if let index = pendingExpandedItems.firstIndex(where: { $0.hasSameSource(as: item) }) {
+                    pendingExpandedItems[index] = item
+                } else {
+                    pendingExpandedItems.append(item)
+                }
+                return
             }
+        }
+
+        presentExpandedItem(item)
+    }
+
+    private func showNextExpandedItem() {
+        pendingExpandedItems.removeAll { !$0.isEnabled }
+        if !pendingExpandedItems.isEmpty {
+            presentExpandedItem(pendingExpandedItems.removeFirst())
+        } else {
+            expandingViewTask?.cancel()
+            expandingViewTask = nil
+            withAnimation(StandardAnimations.interactive) {
+                expandingView.show = false
+            }
+        }
+    }
+
+    private func presentExpandedItem(_ item: ExpandedItem) {
+        expandingViewTask?.cancel()
+        withAnimation(StandardAnimations.interactive) {
+            expandingView = item
+        }
+
+        let duration: TimeInterval = switch item.type {
+        case .download: 2
+        case .wifi: 2.5
+        default: 3
+        }
+        expandingViewTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(duration))
+            guard !Task.isCancelled else { return }
+            self?.showNextExpandedItem()
         }
     }
 
     private var expandingViewTask: Task<Void, Never>?
+    private var pendingExpandedItems: [ExpandedItem] = []
+    @Published private(set) var expandingView = ExpandedItem()
 
-    @Published var expandingView: ExpandedItem = .init() {
-        didSet {
-            if expandingView.show {
-                expandingViewTask?.cancel()
-                let duration: TimeInterval = (expandingView.type == .download ? 2 : (expandingView.type == .wifi ? 2.5 : 3))
-                let currentType = expandingView.type
-                expandingViewTask = Task { [weak self] in
-                    try? await Task.sleep(for: .seconds(duration))
-                    guard let self = self, !Task.isCancelled else { return }
-                    self.toggleExpandingView(status: false, type: currentType)
-                }
-            } else {
-                expandingViewTask?.cancel()
-            }
-        }
-    }
-    
     func showEmpty() {
         currentView = .home
     }

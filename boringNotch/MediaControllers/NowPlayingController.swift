@@ -10,13 +10,22 @@ import Combine
 import Foundation
 
 final class NowPlayingController: ObservableObject, MediaControllerProtocol {
+    @MainActor
     func updatePlaybackInfo() async {
+        guard !isRefreshing else { return }
+        isRefreshing = true
+        defer { isRefreshing = false }
+
+        let revision = streamRevision
+        if let payload = await readSnapshot(), streamRevision == revision {
+            apply(payload, isDiff: false)
+        }
         await fetchFavoriteStateIfSupported()
     }
 
     // MARK: - Properties
-    @Published private(set) var playbackState: PlaybackState = .init(
-        bundleIdentifier: "com.apple.Music"
+    @Published private(set) var playbackState = PlaybackState(
+        bundleIdentifier: "", title: "", artist: "", album: ""
     )
 
     var playbackStatePublisher: AnyPublisher<PlaybackState, Never> {
@@ -33,6 +42,7 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
         return bundleID == "com.apple.Music"
     }
 
+    @MainActor
     func setFavorite(_ favorite: Bool) async {
         let bundleID = playbackState.bundleIdentifier
         
@@ -55,9 +65,6 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
         await updatePlaybackInfo()
     }
 
-    private var lastMusicItem:
-        (title: String, artist: String, album: String, duration: TimeInterval, artworkData: Data?)?
-
     // MARK: - Media Remote Functions
     private let mediaRemoteBundle: CFBundle
     private let MRMediaRemoteSendCommandFunction: @convention(c) (Int, AnyObject?) -> Void
@@ -65,13 +72,17 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
     private let MRMediaRemoteSetShuffleModeFunction: @convention(c) (Int) -> Void
     private let MRMediaRemoteSetRepeatModeFunction: @convention(c) (Int) -> Void
 
-    private var process: Process?
-    private var pipeHandler: JSONLinesPipeHandler?
+    private let adapterArguments: [String]
     private var streamTask: Task<Void, Never>?
+    private var streamRevision: UInt64 = 0
+    private var isRefreshing = false
+    private var contentItemIdentifier: String?
 
     // MARK: - Initialization
     init?() {
         guard
+            let scriptURL = Bundle.main.url(forResource: "mediaremote-adapter", withExtension: "pl"),
+            let frameworkPath = Bundle.main.privateFrameworksPath?.appending("/MediaRemoteAdapter.framework"),
             let bundle = CFBundleCreate(
                 kCFAllocatorDefault,
                 NSURL(fileURLWithPath: "/System/Library/PrivateFrameworks/MediaRemote.framework")),
@@ -86,6 +97,7 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
             
         else { return nil }
 
+        adapterArguments = [scriptURL.path, frameworkPath]
         mediaRemoteBundle = bundle
         MRMediaRemoteSendCommandFunction = unsafeBitCast(
             MRMediaRemoteSendCommandPointer, to: (@convention(c) (Int, AnyObject?) -> Void).self)
@@ -96,26 +108,39 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
         MRMediaRemoteSetRepeatModeFunction = unsafeBitCast(
             MRMediaRemoteSetRepeatModePointer, to: (@convention(c) (Int) -> Void).self)
 
-        Task { await setupNowPlayingObserver() }
+        streamTask = Task { @MainActor [weak self, adapterArguments] in
+            while !Task.isCancelled {
+                do {
+                    let (process, chunks) = try Self.launchAdapter(adapterArguments + ["stream"])
+                    defer { if process.isRunning { process.terminate() } }
+
+                    let decoder = JSONDecoder()
+                    var buffer = Data()
+                    for await chunk in chunks {
+                        buffer.append(chunk)
+                        while let newline = buffer.firstIndex(of: 0x0A) {
+                            let line = buffer.prefix(upTo: newline)
+                            buffer.removeSubrange(...newline)
+                            guard let update = try? decoder.decode(NowPlayingUpdate.self, from: line) else {
+                                continue
+                            }
+                            guard let self else { return }
+                            self.streamRevision &+= 1
+                            self.apply(update.payload, isDiff: update.diff == true)
+                        }
+                    }
+                } catch {
+                    NSLog("Could not start the Now Playing stream: %@", error.localizedDescription)
+                }
+
+                // A new stream starts with a full update after an unexpected exit.
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
     }
 
     deinit {
         streamTask?.cancel()
-        
-        if let pipeHandler = self.pipeHandler {
-            Task { await pipeHandler.close()
-            }
-        }
-        
-        if let process = self.process {
-            if process.isRunning {
-                process.terminate()
-                process.waitUntilExit()
-            }
-        }
-
-        self.process = nil
-        self.pipeHandler = nil
     }
 
     // MARK: - Protocol Implementation
@@ -147,12 +172,14 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
         return true
     }
     
+    @MainActor
     func toggleShuffle() async {
         // MRMediaRemoteSendCommandFunction(6, nil)
         MRMediaRemoteSetShuffleModeFunction(playbackState.isShuffled ? 1 : 3)
         playbackState.isShuffled.toggle()
     }
     
+    @MainActor
     func toggleRepeat() async {
         // MRMediaRemoteSendCommandFunction(7, nil)
         let newRepeatMode = (playbackState.repeatMode == .off) ? 3 : (playbackState.repeatMode.rawValue - 1)
@@ -160,6 +187,7 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
         MRMediaRemoteSetRepeatModeFunction(newRepeatMode)
     }
     
+    @MainActor
     func setVolume(_ level: Double) async {
         // MediaRemote framework doesn't provide direct volume control for the active audio session
         // As a workaround, try to control the currently active music app directly
@@ -183,182 +211,162 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
             }
         }
         
-        playbackState.volume = clampedLevel
+        if playbackState.bundleIdentifier == bundleID {
+            playbackState.volume = clampedLevel
+        }
     }
     
-    // MARK: - Setup Methods
-    private func setupNowPlayingObserver() async {
+    // MARK: - Adapter process
+    private static func launchAdapter(_ arguments: [String]) throws -> (Process, AsyncStream<Data>) {
         let process = Process()
-        guard
-            let scriptURL = Bundle.main.url(forResource: "mediaremote-adapter", withExtension: "pl"),
-            let frameworkPath = Bundle.main.privateFrameworksPath?.appending("/MediaRemoteAdapter.framework")
-        else {
-            assertionFailure("Could not find mediaremote-adapter.pl script or framework path")
-            return
-        }
-        
+        let pipe = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
-        process.arguments = [scriptURL.path, frameworkPath, "stream"]
-        
-        let pipeHandler = JSONLinesPipeHandler()
-        process.standardOutput = await pipeHandler.getPipe()
-        
-        self.process = process
-        self.pipeHandler = pipeHandler
+        process.arguments = arguments
+        process.standardOutput = pipe
+        try process.run()
 
-        do {
-            try process.run()
-            streamTask = Task { [weak self] in
-                await self?.processJSONStream()
+        let handle = pipe.fileHandleForReading
+        let chunks = AsyncStream<Data> { continuation in
+            continuation.onTermination = { _ in handle.readabilityHandler = nil }
+            handle.readabilityHandler = { handle in
+                let bytes = handle.availableData
+                if bytes.isEmpty {
+                    continuation.finish()
+                } else {
+                    continuation.yield(bytes)
+                }
             }
-        } catch {
-            assertionFailure("Failed to launch mediaremote-adapter.pl: \(error)")
         }
+        return (process, chunks)
     }
 
-    // MARK: - Async Stream Processing
-    private func processJSONStream() async {
-        guard let pipeHandler = self.pipeHandler else { return }
-        
-        await pipeHandler.readJSONLines(as: NowPlayingUpdate.self) { [weak self] update in
-            await self?.handleAdapterUpdate(update)
+    @MainActor
+    private func readSnapshot() async -> NowPlayingPayload? {
+        guard let (process, chunks) = try? Self.launchAdapter(adapterArguments + ["get"]) else { return nil }
+        let timeout = Task {
+            do {
+                try await Task.sleep(for: .seconds(3))
+                if process.isRunning { process.terminate() }
+            } catch {}
         }
+        defer {
+            timeout.cancel()
+            if Task.isCancelled, process.isRunning { process.terminate() }
+        }
+
+        var data = Data()
+        for await chunk in chunks { data.append(chunk) }
+        guard !Task.isCancelled else { return nil }
+        return try? JSONDecoder().decode(NowPlayingPayload.self, from: data)
     }
 
     // MARK: - Update Methods
-    private func handleAdapterUpdate(_ update: NowPlayingUpdate) async {
-        let payload = update.payload
-        let diff = update.diff ?? false
+    @MainActor
+    private func apply(_ payload: NowPlayingPayload, isDiff: Bool) {
+        let previous = playbackState
+        let sourceBundleID = payload.bundleIdentifier
+        let previousCaptureIDs = previous.effectiveAudioCaptureBundleIdentifiers
+        let isSameRawSource = sourceBundleID.map { previousCaptureIDs.contains($0) } ?? true
+        let bundleID = payload.parentApplicationBundleIdentifier
+            ?? (isDiff && isSameRawSource ? previous.bundleIdentifier : sourceBundleID ?? "")
+        let sameSource = bundleID == previous.bundleIdentifier && isSameRawSource
+        let appliesToPrevious = isDiff && sameSource
 
-        var newPlaybackState = PlaybackState(bundleIdentifier: playbackState.bundleIdentifier)
-        let resolvedBundleIdentifier = (
-            payload.parentApplicationBundleIdentifier ??
-            payload.bundleIdentifier ??
-            (diff ? self.playbackState.bundleIdentifier : "")
+        var updated = appliesToPrevious ? previous : PlaybackState(
+            bundleIdentifier: bundleID, title: "", artist: "", album: ""
         )
-        let captureBundleFallbackIdentifiers: [String]
-        if diff {
-            captureBundleFallbackIdentifiers =
-                resolvedBundleIdentifier != self.playbackState.bundleIdentifier
-                ? [resolvedBundleIdentifier]
-                : self.playbackState.effectiveAudioCaptureBundleIdentifiers
-        } else {
-            captureBundleFallbackIdentifiers = [resolvedBundleIdentifier]
+        if let sourceBundleID {
+            updated.audioCaptureBundleIdentifiers = [sourceBundleID].normalizedBundleIdentifiers
         }
-        let captureBundleIdentifiers = Self.audioCaptureBundleIdentifiers(
-            sourceBundleIdentifier: payload.bundleIdentifier,
-            fallbackBundleIdentifiers: captureBundleFallbackIdentifiers
-        )
-        
-        newPlaybackState.title = payload.title ?? (diff ? self.playbackState.title : "")
-        newPlaybackState.artist = payload.artist ?? (diff ? self.playbackState.artist : "")
-        newPlaybackState.album = payload.album ?? (diff ? self.playbackState.album : "")
-        newPlaybackState.duration = payload.duration ?? (diff ? self.playbackState.duration : 0)
-        
-        if let elapsedTime = payload.elapsedTime {
-            newPlaybackState.currentTime = elapsedTime
-        } else if diff {
-            if payload.playing == false {
-                let timeSinceLastUpdate = Date().timeIntervalSince(self.playbackState.lastUpdated)
-                newPlaybackState.currentTime = self.playbackState.currentTime + (self.playbackState.playbackRate * timeSinceLastUpdate)
-            } else {
-                newPlaybackState.currentTime = self.playbackState.currentTime
-            }
-        } else {
-            newPlaybackState.currentTime = 0
-        }
+        updated.title = payload.title ?? updated.title
+        updated.artist = payload.artist ?? updated.artist
+        updated.album = payload.album ?? updated.album
+        updated.duration = payload.duration ?? updated.duration
+        updated.isPlaying = payload.playing
+            ?? payload.playbackRate.map { $0 != 0 }
+            ?? updated.isPlaying
 
-        
-        if let shuffleMode = payload.shuffleMode {
-            newPlaybackState.isShuffled = shuffleMode != 1
-        } else if !diff {
-            newPlaybackState.isShuffled = false
+        let sameTrack: Bool
+        if let itemID = payload.contentItemIdentifier, let oldItemID = contentItemIdentifier {
+            sameTrack = sameSource && itemID == oldItemID
         } else {
-            newPlaybackState.isShuffled = self.playbackState.isShuffled
+            sameTrack = sameSource
+                && previous.title == updated.title
+                && previous.artist == updated.artist
+                && previous.album == updated.album
         }
-        if let repeatModeValue = payload.repeatMode {
-            newPlaybackState.repeatMode = RepeatMode(rawValue: repeatModeValue) ?? .off
-        } else if !diff {
-            newPlaybackState.repeatMode = .off
+        contentItemIdentifier = payload.contentItemIdentifier ?? (sameTrack ? contentItemIdentifier : nil)
+
+        let now = Date()
+        let payloadDate = payload.timestamp.flatMap { timestamp in
+            try? Date(timestamp, strategy: .iso8601)
+        }
+        if let time = payload.elapsedTime {
+            updated.currentTime = max(0, time)
+            updated.lastUpdated = payloadDate ?? now
+        } else if !sameTrack {
+            updated.currentTime = 0
+            updated.lastUpdated = payloadDate ?? now
+        } else if updated.isPlaying != previous.isPlaying || payload.playbackRate != nil {
+            let reference = payloadDate ?? now
+            let elapsed = max(0, reference.timeIntervalSince(previous.lastUpdated))
+            let progress = previous.isPlaying ? elapsed * previous.playbackRate : 0
+            updated.currentTime = max(0, previous.currentTime + progress)
+            if updated.duration > 0 { updated.currentTime = min(updated.currentTime, updated.duration) }
+            updated.lastUpdated = reference
         } else {
-            newPlaybackState.repeatMode = self.playbackState.repeatMode
+            updated.currentTime = previous.currentTime
+            updated.lastUpdated = previous.lastUpdated
         }
-
-        if let artworkDataString = payload.artworkData {
-            newPlaybackState.artwork = Data(
-                base64Encoded: artworkDataString.trimmingCharacters(in: .whitespacesAndNewlines)
-            )
-        } else if !diff {
-            newPlaybackState.artwork = nil
-        }
-
-        if let dateString = payload.timestamp,
-           let date = ISO8601DateFormatter().date(from: dateString) {
-            newPlaybackState.lastUpdated = date
-        } else if !diff {
-            newPlaybackState.lastUpdated = Date()
-        } else {
-            newPlaybackState.lastUpdated = self.playbackState.lastUpdated
-        }
-
-        newPlaybackState.playbackRate = payload.playbackRate ?? (diff ? self.playbackState.playbackRate : 1.0)
-        newPlaybackState.isPlaying = payload.playing ?? (diff ? self.playbackState.isPlaying : false)
-        newPlaybackState.bundleIdentifier = resolvedBundleIdentifier
-        newPlaybackState.audioCaptureBundleIdentifiers = captureBundleIdentifiers
-        
-        newPlaybackState.volume = payload.volume ?? (diff ? self.playbackState.volume : 0.5)
-        
-        self.playbackState = newPlaybackState
-        
-        // Fetch favorite state for supported apps asynchronously
-        // await fetchFavoriteStateIfSupported()
+        updated.playbackRate = payload.playbackRate
+            ?? (updated.isPlaying && previous.playbackRate == 0 ? 1 : updated.playbackRate)
+        updated.artwork = payload.artworkData.flatMap {
+            Data(base64Encoded: $0.trimmingCharacters(in: .whitespacesAndNewlines))
+        } ?? (sameTrack ? previous.artwork : nil)
+        updated.isShuffled = payload.shuffleMode.map { $0 != 1 } ?? updated.isShuffled
+        updated.repeatMode = payload.repeatMode.flatMap(RepeatMode.init(rawValue:)) ?? updated.repeatMode
+        updated.volume = payload.volume ?? (sameSource ? previous.volume : 0.5)
+        updated.isFavorite = sameTrack && previous.isFavorite
+        playbackState = updated
     }
-    
-     private func fetchFavoriteStateIfSupported() async {
-         let bundleID = playbackState.bundleIdentifier
-        
-         if bundleID == "com.apple.Music" {
-             let runningApps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Music")
-             guard !runningApps.isEmpty else { return }
-             
-             let script = """
-             tell application "Music"
-                 try
-                     return favorited of current track
-                 on error
-                     return false
-                 end try
-             end tell
-             """
-             if let result = try? await AppleScriptHelper.execute(script) {
-                 var updated = self.playbackState
-                 updated.isFavorite = result.booleanValue
-                 self.playbackState = updated
-             }
-         }
-     }
-    
-}
 
-private extension NowPlayingController {
-    static func audioCaptureBundleIdentifiers(
-        sourceBundleIdentifier: String?,
-        fallbackBundleIdentifiers: [String]
-    ) -> [String] {
-        let preferred = sourceBundleIdentifier.map { [$0] } ?? fallbackBundleIdentifiers
-        return preferred.normalizedBundleIdentifiers
+    @MainActor
+    private func fetchFavoriteStateIfSupported() async {
+        let bundleID = playbackState.bundleIdentifier
+        let trackTitle = playbackState.title
+        let trackID = contentItemIdentifier
+        guard bundleID == "com.apple.Music",
+              !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty else {
+            return
+        }
+        let script = """
+        tell application "Music"
+            try
+                return favorited of current track
+            on error
+                return false
+            end try
+        end tell
+        """
+        if let result = try? await AppleScriptHelper.execute(script),
+           playbackState.bundleIdentifier == bundleID,
+           playbackState.title == trackTitle,
+           contentItemIdentifier == trackID {
+            playbackState.isFavorite = result.booleanValue
+        }
     }
 }
 
-struct NowPlayingUpdate: Codable {
+private struct NowPlayingUpdate: Decodable {
     let payload: NowPlayingPayload
     let diff: Bool?
 }
 
-struct NowPlayingPayload: Codable {
+private struct NowPlayingPayload: Decodable {
     let title: String?
     let artist: String?
     let album: String?
+    let contentItemIdentifier: String?
     let duration: Double?
     let elapsedTime: Double?
     let shuffleMode: Int?
@@ -370,82 +378,4 @@ struct NowPlayingPayload: Codable {
     let parentApplicationBundleIdentifier: String?
     let bundleIdentifier: String?
     let volume: Double?
-}
-
-actor JSONLinesPipeHandler {
-    private let pipe: Pipe
-    private let fileHandle: FileHandle
-    private var buffer = ""
-    
-    init() {
-        self.pipe = Pipe()
-        self.fileHandle = pipe.fileHandleForReading
-    }
-    
-    func getPipe() -> Pipe {
-        return pipe
-    }
-    
-    func readJSONLines<T: Decodable>(as type: T.Type, onLine: @escaping (T) async -> Void) async {
-        do {
-            try await self.processLines(as: type) { decodedObject in
-                await onLine(decodedObject)
-            }
-        } catch {
-            print("Error processing JSON stream: \(error)")
-        }
-    }
-    
-    private func processLines<T: Decodable>(as type: T.Type, onLine: @escaping (T) async -> Void) async throws {
-        while true {
-            let data = try await readData()
-            guard !data.isEmpty else { break }
-            
-            if let chunk = String(data: data, encoding: .utf8) {
-                buffer.append(chunk)
-                
-                while let range = buffer.range(of: "\n") {
-                    let line = String(buffer[..<range.lowerBound])
-                    buffer = String(buffer[range.upperBound...])
-                    
-                    if !line.isEmpty {
-                        await processJSONLine(line, as: type, onLine: onLine)
-                    }
-                }
-            }
-        }
-    }
-    
-    private func processJSONLine<T: Decodable>(_ line: String, as type: T.Type, onLine: @escaping (T) async -> Void) async {
-        guard let data = line.data(using: .utf8) else {
-            return
-        }
-        do {
-            let decodedObject = try JSONDecoder().decode(T.self, from: data)
-            await onLine(decodedObject)
-        } catch {
-            // Ignore lines that can't be decoded
-        }
-    }
-    
-    private func readData() async throws -> Data {
-        return try await withCheckedThrowingContinuation { continuation in
-            
-            fileHandle.readabilityHandler = { handle in
-                let data = handle.availableData
-                handle.readabilityHandler = nil
-                continuation.resume(returning: data)
-            }
-        }
-    }
-    
-    func close() async {
-        do {
-            fileHandle.readabilityHandler = nil
-            try fileHandle.close()
-            try pipe.fileHandleForWriting.close()
-        } catch {
-            print("Error closing pipe handler: \(error)")
-        }
-    }
 }

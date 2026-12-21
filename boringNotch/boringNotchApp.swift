@@ -341,14 +341,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let screenFrame = screen.frame
-        window.setFrameOrigin(
-            NSPoint(
-                x: screenFrame.origin.x + (screenFrame.width / 2) - window.frame
-                    .width / 2,
-                y: screenFrame.origin.y + screenFrame.height
-                    - window.frame.height
-            )
+        let height = windowSize.height
+        let frame = NSRect(
+            x: screenFrame.midX - windowSize.width / 2,
+            y: screenFrame.maxY - height,
+            width: windowSize.width,
+            height: height
         )
+        if window.frame != frame {
+            window.setFrame(frame, display: true)
+        }
         window.alphaValue = 1
     }
 
@@ -705,9 +707,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
 
             vm.screenUUID = selectedScreen.displayUUID
-            vm.notchSize = getClosedNotchSize(
-                screenUUID: selectedScreen.displayUUID
-            )
+            vm.closedNotchSize = getClosedNotchSize(screenUUID: selectedScreen.displayUUID)
 
             if window == nil {
                 window = createBoringNotchWindow(for: selectedScreen, with: vm)

@@ -31,6 +31,11 @@ class BoringViewModel: NSObject, ObservableObject {
     @Published var isHoveringCalendar: Bool = false
     @Published var isHoveringTodos: Bool = false
     @Published var isBatteryPopoverActive: Bool = false
+    @Published var isKeepAwakePopoverActive: Bool = false
+
+    var isHeaderPopoverActive: Bool {
+        isBatteryPopoverActive || isKeepAwakePopoverActive
+    }
 
     @Published var screenUUID: String?
 
@@ -115,6 +120,10 @@ class BoringViewModel: NSObject, ObservableObject {
         return (currentScreen?.safeAreaInsets.top ?? 0) > 0
     }
 
+    var menuBarClearance: CGFloat {
+        notchMenuBarClearance(for: screenUUID.flatMap { NSScreen.screen(withUUID: $0) })
+    }
+
     var chinHeight: CGFloat {
         if !Defaults[.hideTitleBar] {
             return 0
@@ -126,12 +135,9 @@ class BoringViewModel: NSObject, ObservableObject {
 
         if notchState == .open { return 0 }
 
+        guard hasNotch, effectiveClosedNotchHeight > 0 else { return 0 }
         let menuBarHeight = currentScreen.frame.maxY - currentScreen.visibleFrame.maxY
-        let currentHeight = effectiveClosedNotchHeight
-
-        if currentHeight == 0 { return 0 }
-
-        return max(0, menuBarHeight - currentHeight)
+        return max(0, menuBarHeight - effectiveClosedNotchHeight)
     }
 
     func toggleCameraPreview() {
@@ -217,6 +223,7 @@ class BoringViewModel: NSObject, ObservableObject {
         self.closedNotchSize = self.notchSize
         self.notchState = .closed
         self.isBatteryPopoverActive = false
+        self.isKeepAwakePopoverActive = false
         if self.coordinator.shouldShowSneakPeek(on: self.screenUUID) {
             self.coordinator.toggleSneakPeek(status: false, type: .music, targetScreenUUID: self.screenUUID)
         }

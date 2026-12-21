@@ -1,268 +1,80 @@
+import Combine
 import Foundation
 import IOKit
 import IOKit.ps
 
-/// Manages and monitors battery status changes on the device
-/// - Note: This class uses the IOKit framework to monitor battery status
-class BatteryActivityManager {
-
+/// Publishes a coherent snapshot of the Mac's battery and power adapter.
+@MainActor
+final class BatteryActivityManager {
     static let shared = BatteryActivityManager()
 
-    var onBatteryLevelChange: ((Float) -> Void)?
-    var onMaxCapacityChange: ((Float?) -> Void)?
-    var onPowerModeChange: ((Bool) -> Void)?
-    var onPowerSourceChange: ((Bool) -> Void)?
-    var onChargingChange: ((Bool) -> Void)?
-    var onTimeToFullChargeChange: ((Int) -> Void)?
-    var onTimeToDischargeChange: ((Int) -> Void)?
+    @Published private(set) var info: BatteryInfo?
 
     private var batterySource: CFRunLoopSource?
-    private var observers: [Int: (BatteryEvent) -> Void] = [:]
-    private var nextObserverID = 0
-    private var previousBatteryInfo: BatteryInfo?
-    enum BatteryEvent {
-        case powerSourceChanged(isPluggedIn: Bool)
-        case batteryLevelChanged(level: Float)
-        case lowPowerModeChanged(isEnabled: Bool)
-        case isChargingChanged(isCharging: Bool)
-        case timeToFullChargeChanged(time: Int)
-        case timeToDischargeChanged(time: Int)
-        case maxCapacityChanged(capacity: Float?)
-        case adapterWattageChanged(watts: Int)
-        case error(description: String)
-    }
-
-    enum BatteryError: Error {
-        case powerSourceUnavailable
-        case batteryInfoUnavailable(String)
-        case batteryParameterMissing(String)
-    }
-
-    private let defaultBatteryInfo = BatteryInfo(
-        isPluggedIn: false,
-        isCharging: false,
-        currentCapacity: 0,
-        maxCapacity: nil,
-        isInLowPowerMode: false,
-        timeToFullCharge: 0,
-        timeToDischarge: 0
-    )
+    private var powerModeObservation: AnyCancellable?
 
     private init() {
-        startMonitoring()
-        setupLowPowerModeObserver()
-    }
-    
-    /// Setup observer for low power mode changes
-    private func setupLowPowerModeObserver() {
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(lowPowerModeChanged),
-            name: NSNotification.Name.NSProcessInfoPowerStateDidChange,
-            object: nil
-        )
-    }
-
-    /// Called when low power mode is enabled or disabled
-    @objc private func lowPowerModeChanged() {
-        notifyBatteryChanges()
-    }
-    
-    /// Starts monitoring battery changes
-    private func startMonitoring() {
-        guard let powerSource = IOPSNotificationCreateRunLoopSource({ context in
-            guard let context = context else { return }
+        refresh()
+        if let source = IOPSNotificationCreateRunLoopSource({ context in
+            guard let context else { return }
             let manager = Unmanaged<BatteryActivityManager>.fromOpaque(context).takeUnretainedValue()
-            manager.notifyBatteryChanges()
-        }, Unmanaged.passUnretained(self).toOpaque())?.takeRetainedValue() else {
-            return
+            MainActor.assumeIsolated { manager.refresh() }
+        }, Unmanaged.passUnretained(self).toOpaque())?.takeRetainedValue() {
+            batterySource = source
+            CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         }
-        batterySource = powerSource
-        CFRunLoopAddSource(CFRunLoopGetMain(), powerSource, .commonModes)
+
+        powerModeObservation = NotificationCenter.default
+            .publisher(for: NSNotification.Name.NSProcessInfoPowerStateDidChange)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.refresh() }
     }
 
-    /// Stops monitoring battery changes
-    private func stopMonitoring() {
-        if let powerSource = batterySource {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), powerSource, .commonModes)
-            batterySource = nil
-        }
+    private func refresh() {
+        guard let snapshot = readBatteryInfo(), snapshot != info else { return }
+        info = snapshot
     }
 
-    /// Checks for changes in a property and notifies observers
-    private func checkAndNotify<T: Equatable>(
-        previous: T, 
-        current: T, 
-        eventGenerator: (T) -> BatteryEvent
-    ) {
-        if previous != current {
-            notifyObservers(event: eventGenerator(current))
-        }
-    }
-    
-    /// Notifies the observers of battery changes
-    /// Checks for changes in battery status and notifies observers
-    private func notifyBatteryChanges() {
-        let batteryInfo = getBatteryInfo()
-        let previousInfo = previousBatteryInfo
-        previousBatteryInfo = batteryInfo
-        
-        // Check for changes
-        if let previous = previousInfo {
-            checkAndNotify(
-                previous: previous.isPluggedIn,
-                current: batteryInfo.isPluggedIn,
-                eventGenerator: { .powerSourceChanged(isPluggedIn: $0) }
-            )
-            
-            checkAndNotify(
-                previous: previous.currentCapacity,
-                current: batteryInfo.currentCapacity,
-                eventGenerator: { .batteryLevelChanged(level: $0) }
-            )
-            
-            checkAndNotify(
-                previous: previous.isCharging,
-                current: batteryInfo.isCharging,
-                eventGenerator: { .isChargingChanged(isCharging: $0) }
-            )
-            
-            checkAndNotify(
-                previous: previous.isInLowPowerMode,
-                current: batteryInfo.isInLowPowerMode,
-                eventGenerator: { .lowPowerModeChanged(isEnabled: $0) }
-            )
-            
-            checkAndNotify(
-                previous: previous.timeToFullCharge,
-                current: batteryInfo.timeToFullCharge,
-                eventGenerator: { .timeToFullChargeChanged(time: $0) }
-            )
-
-            checkAndNotify(
-                previous: previous.timeToDischarge,
-                current: batteryInfo.timeToDischarge,
-                eventGenerator: { .timeToDischargeChanged(time: $0) }
-            )
-
-            checkAndNotify(
-                previous: previous.maxCapacity,
-                current: batteryInfo.maxCapacity,
-                eventGenerator: { .maxCapacityChanged(capacity: $0) }
-            )
-
-            checkAndNotify(
-                previous: previous.maxAdapterWatts,
-                current: batteryInfo.maxAdapterWatts,
-                eventGenerator: { .adapterWattageChanged(watts: $0) }
-            )
+    private func readBatteryInfo() -> BatteryInfo? {
+        guard let snapshot = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+              let sources = IOPSCopyPowerSourcesList(snapshot)?.takeRetainedValue() as? [CFTypeRef] else {
+            return nil
         }
 
-        // Trigger optional callbacks
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            self.onBatteryLevelChange?(batteryInfo.currentCapacity)
-            self.onPowerSourceChange?(batteryInfo.isPluggedIn)
-            self.onChargingChange?(batteryInfo.isCharging)
-            self.onPowerModeChange?(batteryInfo.isInLowPowerMode)
-            self.onTimeToFullChargeChange?(batteryInfo.timeToFullCharge)
-            self.onTimeToDischargeChange?(batteryInfo.timeToDischarge)
-            self.onMaxCapacityChange?(batteryInfo.maxCapacity)
+        let descriptions = sources.compactMap { source in
+            IOPSGetPowerSourceDescription(snapshot, source)?.takeUnretainedValue() as? [String: Any]
         }
-    }
-    
-    /// Initializes the battery information when the manager starts
-    /// - Returns: Current battery information
-    func initializeBatteryInfo() -> BatteryInfo {
-        previousBatteryInfo = getBatteryInfo()
-        guard let batteryInfo = previousBatteryInfo else {
-            return BatteryInfo(
-                isPluggedIn: false,
-                isCharging: false,
-                currentCapacity: 0,
-                maxCapacity: nil,
-                isInLowPowerMode: false,
-                timeToFullCharge: 0,
-                timeToDischarge: 0
-            )
+        let available = descriptions.filter { ($0[kIOPSIsPresentKey] as? Bool) != false }
+        let internalBattery = available.first {
+            ($0[kIOPSTypeKey] as? String) == kIOPSInternalBatteryType
+                || ($0[kIOPSTransportTypeKey] as? String) == kIOPSInternalType
         }
-        return batteryInfo
-    }
-
-    /// Get the current battery information
-    /// - Returns: The current battery information
-    private func getBatteryInfo() -> BatteryInfo {
-        do {
-            // Get power source information
-            guard let snapshot = IOPSCopyPowerSourcesInfo()?.takeRetainedValue() else {
-                throw BatteryError.powerSourceUnavailable
-            }
-            
-            guard let sources = IOPSCopyPowerSourcesList(snapshot)?.takeRetainedValue() as? [CFTypeRef],
-                !sources.isEmpty else {
-                throw BatteryError.batteryInfoUnavailable("No power sources available")
-            }
-            
-            let source = sources.first!
-            
-            guard let description = IOPSGetPowerSourceDescription(snapshot, source)?.takeUnretainedValue() as? [String: Any] else {
-                throw BatteryError.batteryInfoUnavailable("Could not get power source description")
-            }
-            
-            // Extract required battery parameters with error handling
-            guard let currentCapacity = description[kIOPSCurrentCapacityKey] as? Float else {
-                throw BatteryError.batteryParameterMissing("Current capacity")
-            }
-            
-            guard let isCharging = description["Is Charging"] as? Bool else {
-                throw BatteryError.batteryParameterMissing("Charging state")
-            }
-            
-            guard let powerSource = description[kIOPSPowerSourceStateKey] as? String else {
-                throw BatteryError.batteryParameterMissing("Power source state")
-            }
-            
-            // Create battery info with the extracted parameters
-            var batteryInfo = BatteryInfo(
-                isPluggedIn: powerSource == kIOPSACPowerValue,
-                isCharging: isCharging,
-                currentCapacity: currentCapacity,
-                maxCapacity: getBatteryHealthCapacity(),
-                isInLowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled,
-                timeToFullCharge: 0,
-                timeToDischarge: 0
-            )
-
-            // Optional parameters
-            if let timeToFullCharge = description[kIOPSTimeToFullChargeKey] as? Int {
-                batteryInfo.timeToFullCharge = timeToFullCharge
-            }
-
-            if let timeToDischarge = description[kIOPSTimeToEmptyKey] as? Int {
-                batteryInfo.timeToDischarge = timeToDischarge
-            }
-
-            // Rated adapter wattage; nil on battery or unreported, stays 0
-            if let adapterDetails = IOPSCopyExternalPowerAdapterDetails()?.takeRetainedValue() as? [String: Any],
-               let watts = adapterDetails[kIOPSPowerAdapterWattsKey as String] as? Int {
-                batteryInfo.maxAdapterWatts = watts
-            }
-
-            return batteryInfo
-            
-        } catch BatteryError.powerSourceUnavailable {
-            print("⚠️ Error: Power source information unavailable")
-            return defaultBatteryInfo
-        } catch BatteryError.batteryInfoUnavailable(let reason) {
-            print("⚠️ Error: Battery information unavailable - \(reason)")
-            return defaultBatteryInfo
-        } catch BatteryError.batteryParameterMissing(let parameter) {
-            print("⚠️ Error: Battery parameter missing - \(parameter)")
-            return defaultBatteryInfo
-        } catch {
-            print("⚠️ Error: Unexpected error getting battery info - \(error.localizedDescription)")
-            return defaultBatteryInfo
+        guard let description = internalBattery ?? available.first(where: {
+            ($0[kIOPSTypeKey] as? String) == kIOPSUPSType
+        }),
+              let current = description[kIOPSCurrentCapacityKey] as? Float,
+              let powerSource = description[kIOPSPowerSourceStateKey] as? String else {
+            return nil
         }
+
+        let maxCapacity = description[kIOPSMaxCapacityKey] as? Float ?? 100
+        guard maxCapacity > 0 else { return nil }
+
+        let isPluggedIn = powerSource == kIOPSACPowerValue
+        let adapter = isPluggedIn
+            ? IOPSCopyExternalPowerAdapterDetails()?.takeRetainedValue() as? [String: Any]
+            : nil
+
+        return BatteryInfo(
+            isPluggedIn: isPluggedIn,
+            isCharging: isPluggedIn && (description[kIOPSIsChargingKey] as? Bool ?? false),
+            currentCapacity: min(max(current / maxCapacity * 100, 0), 100),
+            maxCapacity: getBatteryHealthCapacity(),
+            isInLowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled,
+            timeToFullCharge: description[kIOPSTimeToFullChargeKey] as? Int ?? 0,
+            timeToDischarge: description[kIOPSTimeToEmptyKey] as? Int ?? 0,
+            maxAdapterWatts: adapter?[kIOPSPowerAdapterWattsKey as String] as? Int ?? 0
+        )
     }
 
     /// Reads the user-visible battery health capacity from the smart battery registry.
@@ -274,10 +86,10 @@ class BatteryActivityManager {
         var properties: Unmanaged<CFMutableDictionary>?
         guard IORegistryEntryCreateCFProperties(batteryService, &properties, kCFAllocatorDefault, 0) == KERN_SUCCESS,
               let batteryProperties = properties?.takeRetainedValue() as? [String: Any],
-              let designCapacity = capacityValue(in: batteryProperties, forKey: "DesignCapacity"),
+              let designCapacity = (batteryProperties["DesignCapacity"] as? NSNumber)?.floatValue,
               designCapacity > 0,
-              let fullChargeCapacity = capacityValue(in: batteryProperties, forKey: "NominalChargeCapacity")
-                ?? capacityValue(in: batteryProperties, forKey: "AppleRawMaxCapacity"),
+              let fullChargeCapacity = ((batteryProperties["NominalChargeCapacity"] ?? batteryProperties["AppleRawMaxCapacity"])
+                as? NSNumber)?.floatValue,
               fullChargeCapacity > 0 else {
             return nil
         }
@@ -286,64 +98,20 @@ class BatteryActivityManager {
         return min(max((healthPercentage / 5).rounded() * 5, 0), 100)
     }
 
-    private func capacityValue(in properties: [String: Any], forKey key: String) -> Float? {
-        if let number = properties[key] as? NSNumber {
-            return number.floatValue
-        }
-        if let value = properties[key] as? Float {
-            return value
-        }
-        if let value = properties[key] as? Double {
-            return Float(value)
-        }
-        if let value = properties[key] as? Int {
-            return Float(value)
-        }
-        return nil
-    }
-    
-    /// Adds an observer to listen to battery changes
-    /// - Parameter observer: The observer closure to be called on battery events
-    /// - Returns: The ID of the observer for later removal
-    func addObserver(_ observer: @escaping (BatteryEvent) -> Void) -> Int {
-        let id = nextObserverID
-        nextObserverID += 1
-        observers[id] = observer
-        return id
-    }
-
-    /// Removes an observer by its ID
-    /// - Parameter id: The ID of the observer to be removed
-    func removeObserver(byId id: Int) {
-        observers[id] = nil
-    }
-    
-    /// Notifies all observers of a battery event
-    /// - Parameter event: The battery event to notify
-    private func notifyObservers(event: BatteryEvent) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            for observer in Array(self.observers.values) {
-                observer(event)
-            }
-        }
-    }
-    
     deinit {
-        stopMonitoring()
-        NotificationCenter.default.removeObserver(self)
+        if let batterySource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), batterySource, .commonModes)
+        }
     }
-    
 }
 
-/// Struct to hold battery information
-struct BatteryInfo {
-    var isPluggedIn: Bool
-    var isCharging: Bool
-    var currentCapacity: Float
+struct BatteryInfo: Equatable {
+    var isPluggedIn = false
+    var isCharging = false
+    var currentCapacity: Float = 0
     var maxCapacity: Float?
-    var isInLowPowerMode: Bool
-    var timeToFullCharge: Int
-    var timeToDischarge: Int
-    var maxAdapterWatts: Int = 0
+    var isInLowPowerMode = false
+    var timeToFullCharge = 0
+    var timeToDischarge = 0
+    var maxAdapterWatts = 0
 }

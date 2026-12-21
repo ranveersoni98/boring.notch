@@ -24,10 +24,8 @@ final class BluetoothActivityManager: NSObject, ObservableObject {
     private var connectNotification: IOBluetoothUserNotification?
     private var disconnectNotifications: [String: IOBluetoothUserNotification] = [:]
     private var pollTimer: Timer?
-    private var knownConnectedAddresses: Set<String> = []
+    private var knownConnectedDevices: [String: String] = [:]
     private var started = false
-    private var pendingActivities: [(name: String, connected: Bool)] = []
-    private var activityTask: Task<Void, Never>?
 
     private override init() {
         super.init()
@@ -69,10 +67,8 @@ final class BluetoothActivityManager: NSObject, ObservableObject {
         pollTimer?.invalidate()
         pollTimer = nil
         started = false
-        activityTask?.cancel()
-        activityTask = nil
-        pendingActivities.removeAll()
-        knownConnectedAddresses.removeAll()
+        knownConnectedDevices.removeAll()
+        connectedDeviceNames = []
     }
 
     // MARK: - IOBluetooth notifications
@@ -98,25 +94,20 @@ final class BluetoothActivityManager: NSObject, ObservableObject {
     private func handleDeviceEvent(device: IOBluetoothDevice, connected: Bool) {
         guard started, let address = device.addressString else { return }
 
+        let name: String
         if connected {
             registerDisconnectNotification(for: device, address: address)
-
-            guard !knownConnectedAddresses.contains(address) else { return }
-            knownConnectedAddresses.insert(address)
+            guard knownConnectedDevices[address] == nil else { return }
+            name = displayName(device)
+            knownConnectedDevices[address] = name
         } else {
-            disconnectNotifications[address]?.unregister()
-            disconnectNotifications[address] = nil
-
-            guard knownConnectedAddresses.contains(address) else { return }
-            knownConnectedAddresses.remove(address)
+            disconnectNotifications.removeValue(forKey: address)?.unregister()
+            guard let previousName = knownConnectedDevices.removeValue(forKey: address) else { return }
+            name = previousName
         }
 
-        connectedDeviceNames = pairedDevices()
-            .filter { $0.isConnected() }
-            .map(displayName)
-            .sorted()
-
-        emitActivity(device: device, connected: connected)
+        connectedDeviceNames = knownConnectedDevices.values.sorted()
+        emitActivity(name: name, address: address, connected: connected)
     }
 
     private func registerDisconnectNotification(for device: IOBluetoothDevice, address: String) {
@@ -131,38 +122,24 @@ final class BluetoothActivityManager: NSObject, ObservableObject {
 
     private func refreshConnectedDevices(notify: Bool) {
         guard started else { return }
-        let devices = pairedDevices()
-        var currentAddresses: Set<String> = []
-        var connectedDevices: [IOBluetoothDevice] = []
-
-        for device in devices where device.isConnected() {
+        var currentDevices: [String: String] = [:]
+        for device in pairedDevices() where device.isConnected() {
             guard let address = device.addressString else { continue }
-            currentAddresses.insert(address)
-            connectedDevices.append(device)
+            currentDevices[address] = displayName(device)
             registerDisconnectNotification(for: device, address: address)
         }
 
-        connectedDeviceNames = connectedDevices.map(displayName).sorted()
+        let previousDevices = knownConnectedDevices
+        knownConnectedDevices = currentDevices
+        connectedDeviceNames = currentDevices.values.sorted()
 
-        guard notify else {
-            knownConnectedAddresses = currentAddresses
-            return
+        guard notify else { return }
+        for address in previousDevices.keys.sorted() where currentDevices[address] == nil {
+            disconnectNotifications.removeValue(forKey: address)?.unregister()
+            emitActivity(name: previousDevices[address] ?? "Bluetooth Device", address: address, connected: false)
         }
-
-        let added = currentAddresses.subtracting(knownConnectedAddresses)
-        let removed = knownConnectedAddresses.subtracting(currentAddresses)
-
-        knownConnectedAddresses = currentAddresses
-
-        for address in removed.sorted() {
-            disconnectNotifications[address]?.unregister()
-            disconnectNotifications[address] = nil
-            if let device = devices.first(where: { $0.addressString == address }) {
-                emitActivity(device: device, connected: false)
-            }
-        }
-        for device in connectedDevices where added.contains(device.addressString ?? "") {
-            emitActivity(device: device, connected: true)
+        for address in currentDevices.keys.sorted() where previousDevices[address] == nil {
+            emitActivity(name: currentDevices[address] ?? "Bluetooth Device", address: address, connected: true)
         }
     }
 
@@ -172,32 +149,14 @@ final class BluetoothActivityManager: NSObject, ObservableObject {
 
     // MARK: - Presentation
 
-    private func emitActivity(device: IOBluetoothDevice, connected: Bool) {
+    private func emitActivity(name: String, address: String, connected: Bool) {
         guard Defaults[.showBluetoothNotifications] else { return }
-
-        pendingActivities.append((displayName(device), connected))
-        guard activityTask == nil else { return }
-        activityTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            defer { self.activityTask = nil }
-            while !self.pendingActivities.isEmpty {
-                guard !Task.isCancelled, Defaults[.showBluetoothNotifications] else {
-                    self.pendingActivities.removeAll()
-                    return
-                }
-                let event = self.pendingActivities.removeFirst()
-                self.lastEventDeviceName = event.name
-                self.lastEventConnected = event.connected
-                BoringViewCoordinator.shared.toggleExpandingView(
-                    status: true, type: .bluetooth, value: event.connected ? 1 : 0
-                )
-                do {
-                    try await Task.sleep(for: .seconds(3.2))
-                } catch {
-                    return
-                }
-            }
-        }
+        lastEventDeviceName = name
+        lastEventConnected = connected
+        BoringViewCoordinator.shared.toggleExpandingView(
+            status: true, type: .bluetooth, value: connected ? 1 : 0,
+            deviceName: name, deviceIdentifier: address
+        )
     }
 
     private func displayName(_ device: IOBluetoothDevice) -> String {

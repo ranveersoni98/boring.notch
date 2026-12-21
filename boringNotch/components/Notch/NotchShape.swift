@@ -34,87 +34,26 @@ struct NotchShape: Shape {
     }
 
     func path(in rect: CGRect) -> Path {
+        let top = min(topCornerRadius, rect.height / 2)
+        let bottom = min(bottomCornerRadius, rect.height - top)
+
+        func point(_ x: CGFloat, _ y: CGFloat, right: Bool = false) -> CGPoint {
+            CGPoint(x: right ? rect.maxX - x : rect.minX + x, y: rect.minY + y)
+        }
+
         var path = Path()
-
-        path.move(
-            to: CGPoint(
-                x: rect.minX,
-                y: rect.minY
-            )
-        )
-
+        path.move(to: point(0, 0))
+        path.addQuadCurve(to: point(top, top), control: point(top, 0))
+        path.addLine(to: point(top, rect.height - bottom))
+        path.addQuadCurve(to: point(top + bottom, rect.height), control: point(top, rect.height))
+        path.addLine(to: point(top + bottom, rect.height, right: true))
         path.addQuadCurve(
-            to: CGPoint(
-                x: rect.minX + topCornerRadius,
-                y: rect.minY + topCornerRadius
-            ),
-            control: CGPoint(
-                x: rect.minX + topCornerRadius,
-                y: rect.minY
-            )
+            to: point(top, rect.height - bottom, right: true),
+            control: point(top, rect.height, right: true)
         )
-
-        path.addLine(
-            to: CGPoint(
-                x: rect.minX + topCornerRadius,
-                y: rect.maxY - bottomCornerRadius
-            )
-        )
-
-        path.addQuadCurve(
-            to: CGPoint(
-                x: rect.minX + topCornerRadius + bottomCornerRadius,
-                y: rect.maxY
-            ),
-            control: CGPoint(
-                x: rect.minX + topCornerRadius,
-                y: rect.maxY
-            )
-        )
-
-        path.addLine(
-            to: CGPoint(
-                x: rect.maxX - topCornerRadius - bottomCornerRadius,
-                y: rect.maxY
-            )
-        )
-
-        path.addQuadCurve(
-            to: CGPoint(
-                x: rect.maxX - topCornerRadius,
-                y: rect.maxY - bottomCornerRadius
-            ),
-            control: CGPoint(
-                x: rect.maxX - topCornerRadius,
-                y: rect.maxY
-            )
-        )
-
-        path.addLine(
-            to: CGPoint(
-                x: rect.maxX - topCornerRadius,
-                y: rect.minY + topCornerRadius
-            )
-        )
-
-        path.addQuadCurve(
-            to: CGPoint(
-                x: rect.maxX,
-                y: rect.minY
-            ),
-            control: CGPoint(
-                x: rect.maxX - topCornerRadius,
-                y: rect.minY
-            )
-        )
-
-        path.addLine(
-            to: CGPoint(
-                x: rect.minX,
-                y: rect.minY
-            )
-        )
-
+        path.addLine(to: point(top, top, right: true))
+        path.addQuadCurve(to: point(0, 0, right: true), control: point(top, 0, right: true))
+        path.closeSubpath()
         return path
     }
 }

@@ -5,150 +5,132 @@
 //  Created by JeanLouis on 22/08/2025.
 //
 
-import AppKit
 import Combine
 import CoreAudio
+import Defaults
 import Foundation
 
-final class VolumeManager: NSObject, ObservableObject {
+final class VolumeManager: ObservableObject {
     static let shared = VolumeManager()
 
     @Published private(set) var rawVolume: Float = 0
-    @Published private(set) var isMuted: Bool = false
-    @Published private(set) var lastChangeAt: Date = .distantPast
-
-    let visibleDuration: TimeInterval = 1.2
+    @Published private(set) var isMuted = false
+    @Published private(set) var canChangeVolume = false
 
     private var didInitialFetch = false
     private var observedDeviceID = kAudioObjectUnknown
     private var deviceListeners: [(AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
     private var defaultDeviceListener: AudioObjectPropertyListenerBlock?
-    private let step: Float32 = 1.0 / 16.0
-    // Fallback software if hardware mute is not supported
-    private var previousVolumeBeforeMute: Float32 = 0.2
-    private var softwareMuted: Bool = false
+    private let step: Float = 1.0 / 16.0
+    private let volumeElements: [AudioObjectPropertyElement] = [kAudioObjectPropertyElementMain, 1, 2, 3, 4]
 
-    private override init() {
-        super.init()
+    // Some outputs have no writable mute property. Preserve the level while muted.
+    private var softwareMute: (deviceID: AudioObjectID, previousVolume: Float)?
+
+    private init() {
         setupAudioListener()
         fetchCurrentVolume()
     }
 
-    var shouldShowOverlay: Bool { Date().timeIntervalSince(lastChangeAt) < visibleDuration }
+    var usesExternalVolumeControl: Bool {
+        Defaults[.osdVolumeSource] == .betterDisplay && BetterDisplayManager.shared.isBetterDisplayAvailable
+    }
 
-    // MARK: - Public Control API
+    var displayedVolume: Float { isMuted ? 0 : rawVolume }
+
     @MainActor func increase(stepDivisor: Float = 1.0) {
-        let divisor = max(stepDivisor, 0.25)
-        let delta = step / Float32(divisor)
-        let current = readVolumeInternal() ?? rawVolume
-        let target = max(0, min(1, current + delta))
-        setAbsolute(target)
-        BoringViewCoordinator.shared.toggleSneakPeek(status: true, type: .volume, value: CGFloat(target))
+        adjust(by: step / max(stepDivisor, 0.25))
     }
 
     @MainActor func decrease(stepDivisor: Float = 1.0) {
-        let divisor = max(stepDivisor, 0.25)
-        let delta = step / Float32(divisor)
-        let current = readVolumeInternal() ?? rawVolume
-        let target = max(0, min(1, current - delta))
-        setAbsolute(target)
-        BoringViewCoordinator.shared.toggleSneakPeek(status: true, type: .volume, value: CGFloat(target))
+        adjust(by: -step / max(stepDivisor, 0.25))
+    }
+
+    @MainActor private func adjust(by delta: Float) {
+        let deviceID = systemOutputDeviceID()
+        guard let current = readVolume(deviceID) else { return }
+
+        let muted = isMuted(deviceID)
+        if muted && delta < 0 {
+            publishCurrentVolume(deviceID, showOSD: true)
+            return
+        }
+
+        let base = softwareMute?.deviceID == deviceID ? softwareMute?.previousVolume ?? current : current
+        setAbsolute(base + delta, on: deviceID)
     }
 
     @MainActor func toggleMuteAction() {
-        // Determine expected resulting state immediately and show OSD with that value
         let deviceID = systemOutputDeviceID()
-        var willBeMuted = false
-        var resultingVolume: Float32 = rawVolume
+        let muted = isMuted(deviceID)
 
-        if deviceID == kAudioObjectUnknown {
-            willBeMuted = !softwareMuted
-            resultingVolume = willBeMuted ? 0 : previousVolumeBeforeMute
-        } else {
-            let currentMuted = isMutedInternal()
-            willBeMuted = !currentMuted
-            resultingVolume = willBeMuted ? 0 : (readVolumeInternal() ?? rawVolume)
+        if let softwareMute, softwareMute.deviceID == deviceID {
+            if writeVolume(softwareMute.previousVolume, deviceID) {
+                self.softwareMute = nil
+            }
+        } else if !setHardwareMute(!muted, deviceID), !muted,
+                  let current = readVolume(deviceID), current > 0,
+                  writeVolume(0, deviceID) {
+            softwareMute = (deviceID, current)
         }
 
-        toggleMuteInternal()
-        BoringViewCoordinator.shared.toggleSneakPeek(status: true, type: .volume, value: CGFloat(willBeMuted ? 0 : resultingVolume))
+        publishCurrentVolume(deviceID, showOSD: true)
     }
-    
-    func refresh() { fetchCurrentVolume() }
 
-    func adjustRelative(delta: Float32) {
-        if isMutedInternal() { toggleMuteInternal() }
-        guard let current = readVolumeInternal() else {
-            fetchCurrentVolume()
+    @MainActor func setAbsolute(_ value: Float) {
+        setAbsolute(value, on: systemOutputDeviceID())
+    }
+
+    @MainActor private func setAbsolute(_ value: Float, on deviceID: AudioObjectID) {
+        let target = min(max(value, 0), 1)
+        guard writeVolume(target, deviceID) else {
+            publishCurrentVolume(deviceID, showOSD: true)
             return
         }
-        let target = max(0, min(1, current + delta))
-        writeVolumeInternal(target)  
-        publish(volume: target, muted: isMutedInternal(), touchDate: true)
-    }
 
-    @MainActor func setAbsolute(_ value: Float32) {
-        let clamped = max(0, min(1, value))
-        let currentlyMuted = isMutedInternal()
-        if currentlyMuted && clamped > 0 {
-            toggleMuteInternal()
+        if target > 0 {
+            if softwareMute?.deviceID == deviceID { softwareMute = nil }
+            if readScalar(deviceID, address: muteAddress, as: UInt32.self) == 1 {
+                _ = setHardwareMute(false, deviceID)
+            }
         }
 
-        writeVolumeInternal(clamped)
-
-        if clamped == 0 && !currentlyMuted {
-            toggleMuteInternal()
-        }
-
-        publish(volume: clamped, muted: isMutedInternal(), touchDate: true)
+        publishCurrentVolume(deviceID, showOSD: true)
     }
 
-    // MARK: - CoreAudio Helpers
+    // MARK: - CoreAudio
+
     private func systemOutputDeviceID() -> AudioObjectID {
-        var defaultDeviceID = kAudioObjectUnknown
-        var propertyAddress = AudioObjectPropertyAddress(
+        let address = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDefaultOutputDevice,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
-        var dataSize = UInt32(MemoryLayout<AudioObjectID>.size)
-        let status = AudioObjectGetPropertyData(
-            AudioObjectID(kAudioObjectSystemObject),
-            &propertyAddress,
-            0,
-            nil,
-            &dataSize,
-            &defaultDeviceID
-        )
-        if status != noErr { return kAudioObjectUnknown }
-        return defaultDeviceID
+        return readScalar(AudioObjectID(kAudioObjectSystemObject), address: address, as: AudioObjectID.self)
+            ?? kAudioObjectUnknown
     }
 
     private func fetchCurrentVolume() {
-        let deviceID = systemOutputDeviceID()
-        guard deviceID != kAudioObjectUnknown else { return }
-        var volumes: [Float32] = []
-        let candidateElements: [UInt32] = [kAudioObjectPropertyElementMain, 1, 2, 3, 4]
-        for element in candidateElements {
-            if let v = readValidatedScalar(deviceID: deviceID, element: element) {
-                volumes.append(v)
-            }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.publishCurrentVolume(self.systemOutputDeviceID(), showOSD: false)
         }
-        let volume = volumes.isEmpty ? nil : max(0, min(1, volumes.reduce(0, +) / Float32(volumes.count)))
-        let muted = isMutedInternal()
-        DispatchQueue.main.async {
-            let changed = volume.map { abs(self.rawVolume - $0) > 0.005 } == true || self.isMuted != muted
-            let showNotification = self.didInitialFetch && changed
-            if let volume { self.rawVolume = volume }
-            self.isMuted = muted
-            self.didInitialFetch = true
-            if showNotification {
-                self.lastChangeAt = Date()
-                BoringViewCoordinator.shared.toggleSneakPeek(
-                    status: true, type: .volume,
-                    value: CGFloat(muted ? 0 : self.rawVolume)
-                )
-            }
+    }
+
+    @MainActor private func publishCurrentVolume(_ deviceID: AudioObjectID, showOSD: Bool) {
+        let volume = readVolume(deviceID)
+        let muted = isMuted(deviceID)
+        let changed = volume.map { abs(rawVolume - $0) > 0.005 } == true || isMuted != muted
+        let shouldShow = showOSD || (didInitialFetch && changed && !usesExternalVolumeControl)
+
+        if let volume, volume != rawVolume { rawVolume = volume }
+        if muted != isMuted { isMuted = muted }
+        didInitialFetch = true
+
+        if shouldShow, volume != nil {
+            BoringViewCoordinator.shared.toggleSneakPeek(
+                status: true, type: .volume, value: CGFloat(displayedVolume)
+            )
         }
     }
 
@@ -164,9 +146,7 @@ final class VolumeManager: NSObject, ObservableObject {
             self.fetchCurrentVolume()
         }
         defaultDeviceListener = listener
-        AudioObjectAddPropertyListenerBlock(
-            AudioObjectID(kAudioObjectSystemObject), &address, .main, listener
-        )
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main, listener)
         attachDeviceListeners()
     }
 
@@ -176,194 +156,96 @@ final class VolumeManager: NSObject, ObservableObject {
         }
         deviceListeners.removeAll()
         observedDeviceID = systemOutputDeviceID()
+
+        let volumeAddresses = volumeElements.map(volumeAddress)
+        let adjustable = volumeAddresses.contains { isSettable(observedDeviceID, address: $0) }
+        if canChangeVolume != adjustable { canChangeVolume = adjustable }
         guard observedDeviceID != kAudioObjectUnknown else { return }
 
-        for selector in [kAudioDevicePropertyVolumeScalar, kAudioDevicePropertyMute] {
-            let elements: [UInt32] = selector == kAudioDevicePropertyMute
-                ? [kAudioObjectPropertyElementMain] : [kAudioObjectPropertyElementMain, 1, 2, 3, 4]
-            for element in elements {
-                var address = AudioObjectPropertyAddress(
-                    mSelector: selector, mScope: kAudioDevicePropertyScopeOutput, mElement: element
-                )
-                guard AudioObjectHasProperty(observedDeviceID, &address) else { continue }
-                let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-                    self?.fetchCurrentVolume()
-                }
-                if AudioObjectAddPropertyListenerBlock(observedDeviceID, &address, .main, listener) == noErr {
-                    deviceListeners.append((address, listener))
-                }
+        for var address in volumeAddresses + [muteAddress] {
+            guard AudioObjectHasProperty(observedDeviceID, &address) else { continue }
+            let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+                self?.fetchCurrentVolume()
+            }
+            if AudioObjectAddPropertyListenerBlock(observedDeviceID, &address, .main, listener) == noErr {
+                deviceListeners.append((address, listener))
             }
         }
     }
 
-    deinit {
-        for (var address, listener) in deviceListeners {
-            AudioObjectRemovePropertyListenerBlock(observedDeviceID, &address, .main, listener)
-        }
-        if let defaultDeviceListener {
-            var address = AudioObjectPropertyAddress(
-                mSelector: kAudioHardwarePropertyDefaultOutputDevice,
-                mScope: kAudioObjectPropertyScopeGlobal,
-                mElement: kAudioObjectPropertyElementMain
-            )
-            AudioObjectRemovePropertyListenerBlock(
-                AudioObjectID(kAudioObjectSystemObject), &address, .main, defaultDeviceListener
-            )
-        }
-    }
-
-    private func readVolumeInternal() -> Float32? {
-        let deviceID = systemOutputDeviceID()
-        if deviceID == kAudioObjectUnknown { return nil }
-        var collected: [Float32] = []
-        for el in [kAudioObjectPropertyElementMain, 1, 2, 3, 4] {
-            if let v = readValidatedScalar(deviceID: deviceID, element: el) { collected.append(v) }
-        }
-        guard !collected.isEmpty else { return nil }
-        return collected.reduce(0, +) / Float32(collected.count)
-    }
-
-    private func writeVolumeInternal(_ value: Float32) {
-        let deviceID = systemOutputDeviceID()
-        if deviceID == kAudioObjectUnknown { return }
-        let newVal = max(0, min(1, value))
-
-        var written = false
-        if writeValidatedScalar(
-            deviceID: deviceID, element: kAudioObjectPropertyElementMain, value: newVal)
-        {
-            written = true
-        } else {
-            var any = false
-            for el in [UInt32](1...4) {
-                if writeValidatedScalar(deviceID: deviceID, element: el, value: newVal) {
-                    any = true
-                }
-            }
-            written = any
-        }
-        if !written {
-            // silent fail
-        }
-    }
-
-    private func isMutedInternal() -> Bool {
-        let deviceID = systemOutputDeviceID()
-        if deviceID == kAudioObjectUnknown { return softwareMuted }
-        var muteAddr = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyMute,
-            mScope: kAudioDevicePropertyScopeOutput,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        guard AudioObjectHasProperty(deviceID, &muteAddr) else { return softwareMuted }
-        var sizeNeeded: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(deviceID, &muteAddr, 0, nil, &sizeNeeded) == noErr,
-            sizeNeeded == UInt32(MemoryLayout<UInt32>.size)
-        else { return softwareMuted }
-        var muted: UInt32 = 0
-        var size = sizeNeeded
-        if AudioObjectGetPropertyData(deviceID, &muteAddr, 0, nil, &size, &muted) == noErr {
-            return muted != 0
-        }
-        return softwareMuted
-    }
-
-    private func toggleMuteInternal() {
-        let deviceID = systemOutputDeviceID()
-        if deviceID == kAudioObjectUnknown {
-            performSoftwareMuteToggle(currentVolume: rawVolume)
-            return
-        }
-        var muteAddr = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyMute,
-            mScope: kAudioDevicePropertyScopeOutput,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        if !AudioObjectHasProperty(deviceID, &muteAddr) {
-            let currentVol = readVolumeInternal() ?? rawVolume
-            performSoftwareMuteToggle(currentVolume: currentVol)
-            return
-        }
-        var sizeNeeded: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(deviceID, &muteAddr, 0, nil, &sizeNeeded) == noErr,
-            sizeNeeded == UInt32(MemoryLayout<UInt32>.size)
-        else {
-            let currentVol = readVolumeInternal() ?? rawVolume
-            performSoftwareMuteToggle(currentVolume: currentVol)
-            return
-        }
-        var muted: UInt32 = 0
-        var size = sizeNeeded
-        if AudioObjectGetPropertyData(deviceID, &muteAddr, 0, nil, &size, &muted) == noErr {
-            var newVal: UInt32 = muted == 0 ? 1 : 0
-            AudioObjectSetPropertyData(deviceID, &muteAddr, 0, nil, size, &newVal)
-            let vol = readVolumeInternal() ?? rawVolume
-            publish(volume: vol, muted: newVal != 0, touchDate: true)
-        } else {
-            let currentVol = readVolumeInternal() ?? rawVolume
-            performSoftwareMuteToggle(currentVolume: currentVol)
-        }
-    }
-
-    private func performSoftwareMuteToggle(currentVolume: Float32) {
-        if softwareMuted {
-            let restore = max(0, min(1, previousVolumeBeforeMute))
-            writeVolumeInternal(restore)
-            softwareMuted = false
-            publish(volume: restore, muted: false, touchDate: true)
-        } else {
-            if currentVolume > 0.001 { previousVolumeBeforeMute = currentVolume }
-            writeVolumeInternal(0)
-            softwareMuted = true
-            publish(volume: 0, muted: true, touchDate: true)
-        }
-    }
-
-    private func readValidatedScalar(deviceID: AudioObjectID, element: UInt32) -> Float32? {
-        var addr = AudioObjectPropertyAddress(
+    private func volumeAddress(_ element: AudioObjectPropertyElement) -> AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyVolumeScalar,
             mScope: kAudioDevicePropertyScopeOutput,
             mElement: element
         )
-        guard AudioObjectHasProperty(deviceID, &addr) else { return nil }
-        var sizeNeeded: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(deviceID, &addr, 0, nil, &sizeNeeded) == noErr,
-            sizeNeeded == UInt32(MemoryLayout<Float32>.size)
-        else { return nil }
-        var vol = Float32(0)
-        var size = sizeNeeded
-        let status = AudioObjectGetPropertyData(deviceID, &addr, 0, nil, &size, &vol)
-        return status == noErr ? vol : nil
     }
 
-    private func writeValidatedScalar(deviceID: AudioObjectID, element: UInt32, value: Float32)
-        -> Bool
-    {
-        var addr = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyVolumeScalar,
+    private var muteAddress: AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyMute,
             mScope: kAudioDevicePropertyScopeOutput,
-            mElement: element
+            mElement: kAudioObjectPropertyElementMain
         )
-        guard AudioObjectHasProperty(deviceID, &addr) else { return false }
-        var sizeNeeded: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(deviceID, &addr, 0, nil, &sizeNeeded) == noErr,
-            sizeNeeded == UInt32(MemoryLayout<Float32>.size)
-        else { return false }
-        var val = value
-        return AudioObjectSetPropertyData(deviceID, &addr, 0, nil, sizeNeeded, &val) == noErr
     }
 
-    private func publish(volume: Float32, muted: Bool, touchDate: Bool) {
-        DispatchQueue.main.async {
-            if touchDate { self.lastChangeAt = Date() }
-            self.rawVolume = volume
-            self.isMuted = muted
+    private func readVolume(_ deviceID: AudioObjectID) -> Float? {
+        if let main = readScalar(deviceID, address: volumeAddress(kAudioObjectPropertyElementMain), as: Float.self) {
+            return min(max(main, 0), 1)
+        }
+
+        let channels = volumeElements.dropFirst().compactMap {
+            readScalar(deviceID, address: volumeAddress($0), as: Float.self)
+        }
+        guard !channels.isEmpty else { return nil }
+        return min(max(channels.reduce(0, +) / Float(channels.count), 0), 1)
+    }
+
+    private func writeVolume(_ value: Float, _ deviceID: AudioObjectID) -> Bool {
+        if writeScalar(value, deviceID, address: volumeAddress(kAudioObjectPropertyElementMain)) {
+            return true
+        }
+
+        var didWrite = false
+        for element in volumeElements.dropFirst() {
+            if writeScalar(value, deviceID, address: volumeAddress(element)) { didWrite = true }
+        }
+        return didWrite
+    }
+
+    private func isMuted(_ deviceID: AudioObjectID) -> Bool {
+        softwareMute?.deviceID == deviceID || readScalar(deviceID, address: muteAddress, as: UInt32.self) == 1
+    }
+
+    private func setHardwareMute(_ muted: Bool, _ deviceID: AudioObjectID) -> Bool {
+        writeScalar(UInt32(muted ? 1 : 0), deviceID, address: muteAddress)
+    }
+
+    private func isSettable(_ deviceID: AudioObjectID, address: AudioObjectPropertyAddress) -> Bool {
+        guard deviceID != kAudioObjectUnknown else { return false }
+        var address = address
+        var settable = DarwinBoolean(false)
+        return AudioObjectIsPropertySettable(deviceID, &address, &settable) == noErr && settable.boolValue
+    }
+
+    private func readScalar<T: AdditiveArithmetic>(
+        _ deviceID: AudioObjectID, address: AudioObjectPropertyAddress, as type: T.Type
+    ) -> T? {
+        guard deviceID != kAudioObjectUnknown else { return nil }
+        var address = address
+        var value = T.zero
+        var size = UInt32(MemoryLayout<T>.size)
+        let status = withUnsafeMutableBytes(of: &value) { bytes in
+            AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, bytes.baseAddress!)
+        }
+        return status == noErr && size == UInt32(MemoryLayout<T>.size) ? value : nil
+    }
+
+    private func writeScalar<T>(_ value: T, _ deviceID: AudioObjectID, address: AudioObjectPropertyAddress) -> Bool {
+        guard isSettable(deviceID, address: address) else { return false }
+        var address = address
+        return withUnsafeBytes(of: value) { data in
+            AudioObjectSetPropertyData(deviceID, &address, 0, nil, UInt32(data.count), data.baseAddress!) == noErr
         }
     }
 }
-
-extension Array where Element == Float32 {
-    fileprivate var average: Float32? { isEmpty ? nil : reduce(0, +) / Float32(count) }
-}
-
-

@@ -29,19 +29,22 @@ class MusicManager: ObservableObject {
     private var activeController: (any MediaControllerProtocol)?
 
     // Published properties for UI
-    @Published var songTitle: String = "I'm Handsome"
-    @Published var artistName: String = "Me"
+    @Published var songTitle: String = ""
+    @Published var artistName: String = ""
     @Published var albumArt: NSImage = defaultImage
     @Published var isPlaying = false
-    @Published var album: String = "Self Love"
+    @Published var album: String = ""
     @Published var isPlayerIdle: Bool = true
+    private var hasTrackTitle: Bool { !songTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var hasTrack: Bool { isPlaying || hasTrackTitle }
+    var displaySongTitle: String { hasTrackTitle ? songTitle : String(localized: "Now Playing") }
     @Published var animations: BoringAnimations = .init()
     @Published var avgColor: NSColor = .white
     @Published var bundleIdentifier: String? = nil
     @Published var audioCaptureBundleIdentifiers: [String] = []
     @Published var songDuration: TimeInterval = 0
     @Published var elapsedTime: TimeInterval = 0
-    @Published var timestampDate: Date = .init()
+    @Published var timestampDate: Date = .distantPast
     @Published var playbackRate: Double = 1
     @Published var isShuffled: Bool = false
     @Published var repeatMode: RepeatMode = .off
@@ -60,12 +63,6 @@ class MusicManager: ObservableObject {
 
     private var artworkData: Data? = nil
 
-    // Store last values at the time artwork was changed
-    private var lastArtworkTitle: String = "I'm Handsome"
-    private var lastArtworkArtist: String = "Me"
-    private var lastArtworkAlbum: String = "Self Love"
-    private var lastArtworkBundleIdentifier: String? = nil
-
     @Published var isFlipping: Bool = false
     private var flipWorkItem: DispatchWorkItem?
 
@@ -76,9 +73,15 @@ class MusicManager: ObservableObject {
     init() {
         // Listen for changes to the default controller preference
         NotificationCenter.default.publisher(for: Notification.Name.mediaControllerChanged)
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.setActiveControllerBasedOnPreference()
             }
+            .store(in: &cancellables)
+
+        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.forceUpdate() }
             .store(in: &cancellables)
 
         // Initialize deprecation check asynchronously
@@ -141,9 +144,8 @@ class MusicManager: ObservableObject {
         if let controller = newController {
             controller.playbackStatePublisher
                 .receive(on: DispatchQueue.main)
-                .sink { [weak self] state in
-                    guard let self = self,
-                          self.activeController === controller else { return }
+                .sink { [weak self, weak controller] state in
+                    guard let self, let controller, self.activeController === controller else { return }
                     self.updateFromPlaybackState(state)
                 }
                 .store(in: &controllerCancellables)
@@ -185,62 +187,46 @@ class MusicManager: ObservableObject {
     // MARK: - Update Methods
     @MainActor
     private func updateFromPlaybackState(_ state: PlaybackState) {
-        // Check for playback state changes (playing/paused)
-        if state.isPlaying != self.isPlaying {
-            NSLog("Playback state changed: \(state.isPlaying ? "Playing" : "Paused")")
-            withAnimation(.smooth) {
-                self.isPlaying = state.isPlaying
-                self.updateIdleState(state: state.isPlaying)
-            }
+        let hasMetadata = state.lastUpdated != .distantPast
+        let title = hasMetadata ? state.title : ""
+        let artist = hasMetadata ? state.artist : ""
+        let album = hasMetadata ? state.album : ""
+        let source = state.bundleIdentifier.isEmpty ? nil : state.bundleIdentifier
+        let titleChanged = title != songTitle
+        let artistChanged = artist != artistName
+        let albumChanged = album != self.album
+        let bundleChanged = source != bundleIdentifier
+        let trackChanged = titleChanged || artistChanged || albumChanged || bundleChanged
+        let playbackChanged = state.isPlaying != isPlaying
+        let artworkChanged = state.artwork != artworkData
 
-            if state.isPlaying && !state.title.isEmpty && !state.artist.isEmpty {
-                self.updateSneakPeek()
+        if artworkChanged || trackChanged {
+            artworkData = state.artwork
+            if artworkChanged, let artwork = state.artwork {
+                updateArtwork(artwork)
+            } else if state.artwork == nil {
+                showArtworkFallback(for: source)
+            }
+            triggerFlipAnimation()
+        }
+
+        if titleChanged { songTitle = title }
+        if artistChanged { artistName = artist }
+        if albumChanged { self.album = album }
+        if bundleChanged { bundleIdentifier = source }
+
+        if playbackChanged {
+            withAnimation(StandardAnimations.interactive) {
+                isPlaying = state.isPlaying
+                updateIdleState(state: state.isPlaying)
             }
         }
 
-        // Check for changes in track metadata using last artwork change values
-        let titleChanged = state.title != self.lastArtworkTitle
-        let artistChanged = state.artist != self.lastArtworkArtist
-        let albumChanged = state.album != self.lastArtworkAlbum
-        let bundleChanged = state.bundleIdentifier != self.lastArtworkBundleIdentifier
-
-        // Check for artwork changes
-        let artworkChanged = state.artwork != nil && state.artwork != self.artworkData
-        let hasContentChange = titleChanged || artistChanged || albumChanged || artworkChanged || bundleChanged
-
-        // Handle artwork and visual transitions for changed content
-        if hasContentChange {
-            self.triggerFlipAnimation()
-
-            if artworkChanged, let artwork = state.artwork {
-                self.updateArtwork(artwork)
-            } else if state.artwork == nil {
-                // Try to use app icon if no artwork but track changed
-                if let appIconImage = AppIconAsNSImage(for: state.bundleIdentifier) {
-                    self.usingAppIconForArtwork = true
-                    self.updateAlbumArt(newAlbumArt: appIconImage)
-                } else {
-                    self.usingAppIconForArtwork = false
-                    self.updateAlbumArt(newAlbumArt: defaultImage)
-                }
-            }
-            self.artworkData = state.artwork
-
-            if artworkChanged || state.artwork == nil {
-                // Update last artwork change values
-                self.lastArtworkTitle = state.title
-                self.lastArtworkArtist = state.artist
-                self.lastArtworkAlbum = state.album
-                self.lastArtworkBundleIdentifier = state.bundleIdentifier
-            }
-
-            // Only update sneak peek if there's actual content and something changed
-            if !state.title.isEmpty && !state.artist.isEmpty && state.isPlaying {
-                self.updateSneakPeek()
-            }
-
-            // Fetch lyrics on content change
-            self.fetchLyricsIfAvailable(bundleIdentifier: state.bundleIdentifier, title: state.title, artist: state.artist)
+        if trackChanged {
+            fetchLyricsIfAvailable(bundleIdentifier: source, title: title, artist: artist)
+        }
+        if (trackChanged || playbackChanged) && isPlaying && hasTrack {
+            updateSneakPeek()
         }
 
         let timeChanged = state.currentTime != self.elapsedTime
@@ -249,18 +235,6 @@ class MusicManager: ObservableObject {
         let shuffleChanged = state.isShuffled != self.isShuffled
         let repeatModeChanged = state.repeatMode != self.repeatMode
         let volumeChanged = state.volume != self.volume
-        
-        if state.title != self.songTitle {
-            self.songTitle = state.title
-        }
-
-        if state.artist != self.artistName {
-            self.artistName = state.artist
-        }
-
-        if state.album != self.album {
-            self.album = state.album
-        }
 
         if timeChanged {
             self.elapsedTime = state.currentTime
@@ -278,11 +252,10 @@ class MusicManager: ObservableObject {
             self.isShuffled = state.isShuffled
         }
 
-        if state.bundleIdentifier != self.bundleIdentifier {
-            self.bundleIdentifier = state.bundleIdentifier
-            // Update volume control support from active controller
-            self.volumeControlSupported = activeController?.supportsVolumeControl ?? false
-        }
+        let supportsVolume = activeController?.supportsVolumeControl ?? false
+        if supportsVolume != volumeControlSupported { volumeControlSupported = supportsVolume }
+        let supportsFavorite = activeController?.supportsFavorite ?? false
+        if supportsFavorite != canFavoriteTrack { canFavoriteTrack = supportsFavorite }
 
         let captureBundleIDs = state.effectiveAudioCaptureBundleIdentifiers
         if captureBundleIDs != self.audioCaptureBundleIdentifiers {
@@ -300,7 +273,7 @@ class MusicManager: ObservableObject {
             self.volume = state.volume
         }
         
-        self.timestampDate = state.lastUpdated
+        if timestampDate != state.lastUpdated { timestampDate = state.lastUpdated }
     }
 
     func toggleFavoriteTrack() {
@@ -382,19 +355,28 @@ class MusicManager: ObservableObject {
         DispatchQueue.main.async(execute: workItem)
     }
 
-    private func updateArtwork(_ artworkData: Data) {
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self = self else { return }
+    private func showArtworkFallback(for bundleIdentifier: String?) {
+        let appIcon = bundleIdentifier.flatMap { AppIconAsNSImage(for: $0) }
+        usingAppIconForArtwork = appIcon != nil
+        updateAlbumArt(newAlbumArt: appIcon ?? defaultImage)
+    }
 
-            if let artworkImage = NSImage(data: artworkData) {
-                DispatchQueue.main.async { [weak self] in
-                    self?.usingAppIconForArtwork = false
-                    self?.updateAlbumArt(newAlbumArt: artworkImage)
+    private func updateArtwork(_ artworkData: Data) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let image = NSImage(data: artworkData)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.artworkData == artworkData else { return }
+                if let image {
+                    self.usingAppIconForArtwork = false
+                    self.updateAlbumArt(newAlbumArt: image)
+                } else {
+                    self.showArtworkFallback(for: self.bundleIdentifier)
                 }
             }
         }
     }
 
+    @MainActor
     private func updateIdleState(state: Bool) {
         if state {
             isPlayerIdle = false
@@ -402,10 +384,10 @@ class MusicManager: ObservableObject {
         } else {
             debounceIdleTask?.cancel()
             debounceIdleTask = Task { [weak self] in
-                guard let self = self else { return }
                 try? await Task.sleep(for: .seconds(Defaults[.waitInterval]))
-                withAnimation {
-                    self.isPlayerIdle = !self.isPlaying
+                guard let self, !Task.isCancelled, !self.isPlaying else { return }
+                withAnimation(StandardAnimations.interactive) {
+                    self.isPlayerIdle = true
                 }
             }
         }

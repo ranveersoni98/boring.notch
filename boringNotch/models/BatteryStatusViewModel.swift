@@ -1,200 +1,93 @@
-import Cocoa
+import Combine
 import Defaults
-import Foundation
-import IOKit.ps
 import SwiftUI
 
-/// A view model that manages and monitors the battery status of the device
-class BatteryStatusViewModel: ObservableObject {
-
-    private var wasCharging: Bool = false
-    private var powerSourceChangedCallback: IOPowerSourceCallbackType?
-    private var runLoopSource: Unmanaged<CFRunLoopSource>?
-
-    @ObservedObject var coordinator = BoringViewCoordinator.shared
-
-    @Published private(set) var levelBattery: Float = 0.0
-    @Published private(set) var maxCapacity: Float?
-    @Published private(set) var isPluggedIn: Bool = false
-    @Published private(set) var isCharging: Bool = false
-    @Published private(set) var isInLowPowerMode: Bool = false
-    @Published private(set) var isInitial: Bool = false
-    @Published private(set) var timeToFullCharge: Int = 0
-    @Published private(set) var timeToDischarge: Int = 0
-    @Published private(set) var maxAdapterWatts: Int = 0
-    @Published private(set) var lastStatus: LastStatus = .plugged(false)
-
-    enum LastStatus: Equatable {
-        case plugged(Bool)
-        case lowPower(Bool)
-        case charging(isCharging: Bool, level: Float)
-    }
-
-    var statusText: LocalizedStringKey {
-        switch lastStatus {
-        case .plugged(let plugged):
-            return LocalizedStringKey(plugged ? "Plugged In" : "Unplugged")
-        case .lowPower(let enabled):
-            let key = enabled ? "Low Power: On" : "Low Power: Off"
-            return LocalizedStringKey(key)
-        case .charging(let isCharging, let level):
-            if isCharging {
-                return LocalizedStringKey("Charging battery")
-            }
-            if level >= 100 {
-                return LocalizedStringKey("Full charge")
-            }
-            return LocalizedStringKey(isPluggedIn ? "Not charging" : "Unplugged")
-        }
-    }
-
-    var statusIcon: String {
-        switch lastStatus {
-        case .plugged(let plugged):
-            return plugged ? "powerplug.fill" : "powerplug.slash.fill"
-        case .lowPower(let enabled):
-            return enabled ? "bolt.circle.fill" : "bolt.circle"
-        case .charging(let isCharging, _):
-            return isCharging ? "bolt.fill" : (isPluggedIn ? "powerplug.fill" : "powerplug.slash.fill")
-        }
-    }
-
-    var statusColor: Color {
-        switch lastStatus {
-        case .plugged(let plugged):
-            return plugged ? .green : .orange
-        case .lowPower(let enabled):
-            return enabled ? .yellow : .gray
-        case .charging(let isCharging, _):
-            return isCharging ? .green : (isPluggedIn ? .green : .orange)
-        }
-    }
-
-    private let managerBattery = BatteryActivityManager.shared
-    private var managerBatteryId: Int?
-
+@MainActor
+final class BatteryStatusViewModel: ObservableObject {
     static let shared = BatteryStatusViewModel()
 
-    /// Initializes the view model with a given BoringViewModel instance
-    /// - Parameter vm: The BoringViewModel instance
+    enum LastStatus {
+        case plugged(Bool, isCharging: Bool)
+        case lowPower(Bool)
+        case charging(isCharging: Bool, level: Float)
+
+        var text: LocalizedStringKey {
+            switch self {
+            case .plugged(let plugged, let isCharging):
+                if plugged && isCharging { return "Charging battery" }
+                return plugged ? "Plugged In" : "Unplugged"
+            case .lowPower(let enabled):
+                return enabled ? "Low Power: On" : "Low Power: Off"
+            case .charging(let isCharging, let level):
+                if isCharging { return "Charging battery" }
+                return level >= 100 ? "Full charge" : "Not charging"
+            }
+        }
+
+        var icon: String {
+            switch self {
+            case .plugged(false, _): "powerplug.slash.fill"
+            case .plugged(true, let isCharging), .charging(let isCharging, _):
+                isCharging ? "bolt.fill" : "powerplug.fill"
+            case .lowPower(let enabled): enabled ? "bolt.circle.fill" : "bolt.circle"
+            }
+        }
+
+        var color: Color {
+            switch self {
+            case .plugged(let plugged, _): plugged ? .green : .orange
+            case .lowPower(let enabled): enabled ? .yellow : .gray
+            case .charging: .green
+            }
+        }
+    }
+
+    @Published private(set) var info: BatteryInfo
+    private var lastStatus: LastStatus
+    private var observation: AnyCancellable?
+
+    var levelBattery: Float { info.currentCapacity }
+    var maxCapacity: Float? { info.maxCapacity }
+    var isPluggedIn: Bool { info.isPluggedIn }
+    var isCharging: Bool { info.isCharging }
+    var isInLowPowerMode: Bool { info.isInLowPowerMode }
+    var timeToFullCharge: Int { info.timeToFullCharge }
+    var timeToDischarge: Int { info.timeToDischarge }
+    var maxAdapterWatts: Int { info.maxAdapterWatts }
+
+    var statusText: LocalizedStringKey { lastStatus.text }
+    var statusIcon: String { lastStatus.icon }
+    var statusColor: Color { lastStatus.color }
+
     private init() {
-        setupPowerStatus()
-        setupMonitor()
-    }
-
-    /// Sets up the initial power status by fetching battery information
-    private func setupPowerStatus() {
-        let batteryInfo = managerBattery.initializeBatteryInfo()
-        updateBatteryInfo(batteryInfo)
-    }
-
-    /// Sets up the monitor to observe battery events
-    private func setupMonitor() {
-        managerBatteryId = managerBattery.addObserver { [weak self] event in
-            guard let self = self else { return }
-            self.handleBatteryEvent(event)
+        let manager = BatteryActivityManager.shared
+        let initial = manager.info ?? BatteryInfo()
+        info = initial
+        lastStatus = .plugged(initial.isPluggedIn, isCharging: initial.isCharging)
+        observation = manager.$info.dropFirst().compactMap { $0 }.sink { [weak self] snapshot in
+            self?.update(with: snapshot)
         }
     }
 
-    /// Handles battery events and updates the corresponding properties
-    /// - Parameter event: The battery event to handle
-    private func handleBatteryEvent(_ event: BatteryActivityManager.BatteryEvent) {
-        switch event {
-        case .powerSourceChanged(let isPluggedIn):
-            print("🔌 Power source: \(isPluggedIn ? "Connected" : "Disconnected")")
-            withAnimation {
-                self.isPluggedIn = isPluggedIn
-                self.lastStatus = .plugged(isPluggedIn)
-                self.notifyImportanChangeStatus()
-            }
-
-        case .batteryLevelChanged(let level):
-            print("🔋 Battery level: \(Int(level))%")
-            withAnimation {
-                self.levelBattery = level
-            }
-
-        case .lowPowerModeChanged(let isEnabled):
-            print("⚡ Low power mode: \(isEnabled ? "Enabled" : "Disabled")")
-            withAnimation {
-                self.isInLowPowerMode = isEnabled
-                self.lastStatus = .lowPower(isEnabled)
-                self.notifyImportanChangeStatus()
-            }
-
-        case .isChargingChanged(let isCharging):
-            print("🔌 Charging: \(isCharging ? "Yes" : "No")")
-            withAnimation {
-                self.isCharging = isCharging
-                if self.isPluggedIn {
-                    self.lastStatus = .charging(isCharging: isCharging, level: self.levelBattery)
-                    self.notifyImportanChangeStatus()
-                }
-            }
-
-        case .timeToFullChargeChanged(let time):
-            print("🕒 Time to full charge: \(time) minutes")
-            withAnimation {
-                self.timeToFullCharge = time
-            }
-
-        case .timeToDischargeChanged(let time):
-            print("🕒 Time until empty: \(time) minutes")
-            withAnimation {
-                self.timeToDischarge = time
-            }
-
-        case .maxCapacityChanged(let capacity):
-            print("🔋 Max capacity: \(capacity.map { "\($0)" } ?? "Unavailable")")
-            withAnimation {
-                self.maxCapacity = capacity
-            }
-
-        case .adapterWattageChanged(let watts):
-            print("🔌 Power adapter: \(watts)W")
-            withAnimation {
-                self.maxAdapterWatts = watts
-            }
-
-        case .error(let description):
-            print("⚠️ Error: \(description)")
+    private func update(with snapshot: BatteryInfo) {
+        // A plug event often changes the charge state too. Present one event for that snapshot.
+        let status: LastStatus?
+        if info.isPluggedIn != snapshot.isPluggedIn {
+            status = .plugged(snapshot.isPluggedIn, isCharging: snapshot.isCharging)
+        } else if snapshot.isPluggedIn && info.isCharging != snapshot.isCharging {
+            status = .charging(isCharging: snapshot.isCharging, level: snapshot.currentCapacity)
+        } else if info.isInLowPowerMode != snapshot.isInLowPowerMode {
+            status = .lowPower(snapshot.isInLowPowerMode)
+        } else {
+            status = nil
         }
-    }
 
-    /// Updates the battery information with the given BatteryInfo instance
-    /// - Parameter batteryInfo: The BatteryInfo instance containing the battery data
-    private func updateBatteryInfo(_ batteryInfo: BatteryInfo) {
-        withAnimation {
-            self.levelBattery = batteryInfo.currentCapacity
-            self.isPluggedIn = batteryInfo.isPluggedIn
-            self.isCharging = batteryInfo.isCharging
-            self.isInLowPowerMode = batteryInfo.isInLowPowerMode
-            self.timeToFullCharge = batteryInfo.timeToFullCharge
-            self.timeToDischarge = batteryInfo.timeToDischarge
-            self.maxCapacity = batteryInfo.maxCapacity
-            self.maxAdapterWatts = batteryInfo.maxAdapterWatts
-            self.lastStatus = .plugged(batteryInfo.isPluggedIn)
+        withAnimation(StandardAnimations.interactive) {
+            info = snapshot
+            if let status { lastStatus = status }
         }
-    }
 
-    /// Notifies important changes in the battery status with an optional delay
-    /// - Parameter delay: The delay before notifying the change, default is 0.0
-    private func notifyImportanChangeStatus(delay: Double = 0.0) {
-        guard Defaults[.showPowerStatusNotifications] else { return }
-        Task { @MainActor in
-            do {
-                try await Task.sleep(for: .seconds(delay))
-            } catch { return }
-            guard Defaults[.showPowerStatusNotifications] else { return }
-            self.coordinator.toggleExpandingView(status: true, type: .battery)
-        }
+        guard let status, Defaults[.showPowerStatusNotifications] else { return }
+        BoringViewCoordinator.shared.toggleExpandingView(status: true, type: .battery, batteryStatus: status)
     }
-
-    deinit {
-        print("🔌 Cleaning up battery monitoring...")
-        if let managerBatteryId: Int = managerBatteryId {
-            managerBattery.removeObserver(byId: managerBatteryId)
-        }
-    }
-
 }

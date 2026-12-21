@@ -13,14 +13,18 @@ public struct DraggableProgressBar: View {
     public var onChange: ((CGFloat) -> Void)? = nil
     public var accentColor: Color? = nil
     public var compact: Bool = false
+    public var isAdjustable: Bool
 
-    @State private var isDragging = false
+    public var onInteraction: ((Bool) -> Void)?
+    @GestureState private var isDragging = false
 
-    public init(value: Binding<CGFloat>, onChange: ((CGFloat) -> Void)? = nil, accentColor: Color? = nil, compact: Bool = false) {
+    public init(value: Binding<CGFloat>, onChange: ((CGFloat) -> Void)? = nil, accentColor: Color? = nil, compact: Bool = false, isAdjustable: Bool = true, onInteraction: ((Bool) -> Void)? = nil) {
         self._value = value
         self.onChange = onChange
         self.accentColor = accentColor
         self.compact = compact
+        self.isAdjustable = isAdjustable
+        self.onInteraction = onInteraction
     }
 
     public var body: some View {
@@ -30,27 +34,35 @@ public struct DraggableProgressBar: View {
                     .fill(.tertiary)
                 Capsule()
                     .fill(fillStyle())
-                    .frame(width: max(0, min(geo.size.width * value, geo.size.width)))
+                    .frame(width: geo.size.width * displayValue)
                     .shadow(color: shadowColor(), radius: 8, x: 3)
-                    .opacity(value.isZero ? 0 : 1)
+                    .opacity(displayValue.isZero ? 0 : 1)
             }
+            .frame(height: isDragging && !compact ? 9 : 6)
+            .frame(maxHeight: .infinity)
             .contentShape(Rectangle())
-            .gesture(dragGesture(in: geo))
-            .accessibilityElement()
-            .accessibilityLabel(Text(NSLocalizedString("OSD.ValueLabel", comment: "Label for OSD value slider")))
-            .accessibilityValue(Text("\(Int(value * 100))%"))
-            .accessibilityAdjustableAction { direction in
-                let step: CGFloat = 0.05
-                switch direction {
-                case .increment:
-                    updateValueClamped(value + step)
-                case .decrement:
-                    updateValueClamped(value - step)
-                default: break
+            .gesture(dragGesture(in: geo), including: isAdjustable ? .all : .none)
+        }
+        .frame(height: 22)
+        .onChange(of: isDragging) { _, dragging in onInteraction?(dragging) }
+        .animation(.smooth(duration: 0.12), value: isDragging)
+        .accessibilityRepresentation {
+            if isAdjustable {
+                Slider(value: Binding(get: { displayValue }, set: { newValue in
+                    onInteraction?(true)
+                    updateValueClamped(newValue)
+                    onInteraction?(false)
+                }), in: 0...1, step: 0.05) {
+                    Text(NSLocalizedString("OSD.ValueLabel", comment: "Label for OSD value slider"))
                 }
+            } else {
+                Text("\(Int((displayValue * 100).rounded()))%")
             }
         }
-        .frame(height: compact ? (Defaults[.inlineOSD] ? 6 : 7) : (Defaults[.inlineOSD] ? (isDragging ? 8 : 5) : (isDragging ? 9 : 6)))
+    }
+
+    private var displayValue: CGFloat {
+        value.isFinite ? min(max(value, 0), 1) : 0
     }
 
     private func fillStyle() -> AnyShapeStyle {
@@ -87,16 +99,11 @@ public struct DraggableProgressBar: View {
 
     private func dragGesture(in geo: GeometryProxy) -> some Gesture {
         DragGesture(minimumDistance: 0)
-            .onChanged { gesture in
-                withAnimation(.smooth(duration: 0.12)) {
-                    isDragging = true
-                    updateValue(from: gesture.location.x, in: geo.size.width)
-                }
+            .updating($isDragging) { _, isDragging, _ in
+                isDragging = true
             }
-            .onEnded { _ in
-                withAnimation(.smooth(duration: 0.12)) {
-                    isDragging = false
-                }
+            .onChanged { gesture in
+                updateValue(from: gesture.location.x, in: geo.size.width)
             }
     }
 

@@ -98,7 +98,7 @@ struct AlbumArtView: View {
                 RoundedRectangle(
                     cornerRadius: MusicPlayerImageSizes.cornerRadiusInset.opened)
             )
-            .matchedGeometryEffect(id: "albumArt", in: albumArtNamespace)
+            .matchedGeometryEffect(id: "albumArt", in: albumArtNamespace, isSource: vm.notchState == .open)
     }
 
     @ViewBuilder
@@ -150,7 +150,14 @@ struct MusicControlsView: View {
 
     private func songInfo(width: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            MarqueeText(musicManager.songTitle, font: .headline, color: .white, frameWidth: width)
+            if musicManager.hasTrack {
+                MarqueeText(musicManager.displaySongTitle, font: .headline, color: .white, frameWidth: width)
+            } else {
+                Text("Nothing Playing")
+                    .font(.headline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
             MarqueeText(
                 musicManager.artistName,
                 font: .headline,

@@ -7,6 +7,7 @@
 
 import AppKit
 import CoreGraphics
+import Defaults
 
 @Observable
 final class BetterDisplayManager {
@@ -136,8 +137,9 @@ final class BetterDisplayManager {
         } catch { return }
         
         let targetType = ControlTarget(from: osd)
-        guard let rawValue = osd.value else { return }
-        let maxVal = osd.maxValue ?? 1.0
+        guard let rawValue = osd.value, rawValue.isFinite else { return }
+        let maxValue = osd.maxValue ?? 1
+        let value = CGFloat(min(max(maxValue > 0 ? rawValue / maxValue : rawValue, 0), 1))
         
         switch targetType {
         case .brightness:
@@ -148,25 +150,21 @@ final class BetterDisplayManager {
             }?.displayUUID
             
             await MainActor.run {
+                guard Defaults[.osdBrightnessSource] == .betterDisplay else { return }
                 brightnessValue = Float(rawValue)
                 lastChangeAt = Date()
                 BoringViewCoordinator.shared.toggleSneakPeek(
                     status: true,
                     type: .brightness,
-                    value: CGFloat(rawValue / maxVal),
+                    value: value,
                     targetScreenUUID: targetScreenUUID
                 )
             }
 
-        case .volume:
-            let normalized = maxVal > 0 ? Float(rawValue / maxVal) : Float(rawValue)
+        case .volume, .mute:
             await MainActor.run {
-                BoringViewCoordinator.shared.toggleSneakPeek(status: true, type: .volume, value: CGFloat(normalized))
-            }
-
-        case .mute:
-            await MainActor.run {
-                BoringViewCoordinator.shared.toggleSneakPeek(status: true, type: .volume, value: CGFloat(rawValue))
+                guard Defaults[.osdVolumeSource] == .betterDisplay else { return }
+                BoringViewCoordinator.shared.toggleSneakPeek(status: true, type: .volume, value: value)
             }
 
         case .other:

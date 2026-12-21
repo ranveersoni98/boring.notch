@@ -9,14 +9,8 @@
 import SwiftUI
 
 struct BluetoothNotificationView: View {
-    @EnvironmentObject var vm: BoringViewModel
     var isConnected: Bool
     var deviceName: String
-
-    private var title: String {
-        let name = deviceName.isEmpty ? "Bluetooth Device" : deviceName
-        return name
-    }
 
     private var symbolName: String {
         let lowercasedName = deviceName.lowercased()
@@ -39,37 +33,13 @@ struct BluetoothNotificationView: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Image(systemName: symbolName)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(isConnected ? Color.blue : Color.orange)
-                    .contentTransition(.symbolEffect(.automatic))
-
-                Text(title)
-                    .font(.subheadline)
-                    .fontWeight(.medium)
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .allowsTightening(true)
-            }
-
-            Rectangle()
-                .fill(.black)
-                .frame(width: vm.closedNotchSize.width + 10)
-
-            HStack {
-                Text(isConnected ? "Connected" : "Disconnected")
-                    .font(.caption)
-                    .fontWeight(.medium)
-                    .foregroundStyle(isConnected ? Color.gray : Color.orange.opacity(0.8))
-                    .lineLimit(1)
-            }
-            .frame(width: 90, alignment: .trailing)
+        NotchActivityRow(
+            icon: symbolName,
+            tint: isConnected ? .blue : .orange,
+            title: deviceName.isEmpty ? Text("Bluetooth Device") : Text(deviceName),
+            subtitle: Text(isConnected ? "Connected" : "Disconnected")
+        ) {
+            EmptyView()
         }
-        .frame(
-            height: vm.effectiveClosedNotchHeight == 0 ? 10 : vm.effectiveClosedNotchHeight,
-            alignment: .center
-        )
     }
 }

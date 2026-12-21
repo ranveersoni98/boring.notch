@@ -24,6 +24,7 @@ final class WiFiActivityManager: ObservableObject {
     func startMonitoring() {
         guard pathMonitor == nil else { return }
         hasInitialPath = false
+        pathIsConnected = false
         let monitor = NWPathMonitor(requiredInterfaceType: .wifi)
         pathMonitor = monitor
         monitor.pathUpdateHandler = { [weak self, weak monitor] path in
@@ -39,9 +40,9 @@ final class WiFiActivityManager: ObservableObject {
 
         // A network switch need not change path availability. Check the SSID as
         // well; macOS may redact it, in which case the view uses a generic label.
-        let timer = Timer(timeInterval: 3, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 3, repeats: true) { [weak self, weak monitor] _ in
             Task { @MainActor in
-                guard let self, self.pathMonitor != nil else { return }
+                guard let self, let monitor, self.pathMonitor === monitor else { return }
                 self.updateCurrentState(postNotification: self.hasInitialPath)
             }
         }
@@ -72,7 +73,7 @@ final class WiFiActivityManager: ObservableObject {
         guard postNotification, connectionChanged || networkChanged,
               Defaults[.showWiFiNotifications] else { return }
         BoringViewCoordinator.shared.toggleExpandingView(
-            status: true, type: .wifi, value: connected ? 1 : 0
+            status: true, type: .wifi, value: connected ? 1 : 0, deviceName: ssid
         )
     }
 }
