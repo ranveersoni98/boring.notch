@@ -7,6 +7,7 @@
 //
 
 import Combine
+import Intents
 import Defaults
 import SwiftUI
 
@@ -15,6 +16,9 @@ struct ContentView: View {
     @EnvironmentObject var vm: BoringViewModel
     @ObservedObject var coordinator = BoringViewCoordinator.shared
     @ObservedObject var musicManager = MusicManager.shared
+    @Default(.adaptiveAlbumGlow) private var albumGlow
+    @Default(.focusIndicator) private var focusIndicator
+    @State private var focused = false
     @State private var pointerInside = false
     @State private var hoverTask: Task<Void, Never>?
     @State private var isHovering: Bool = false
@@ -62,6 +66,32 @@ struct ContentView: View {
             }
         }
         return showNotHumanFace ? .face : .idle
+    }
+
+    private var glowColor: Color {
+        guard albumGlow, musicManager.isPlaying,
+              closedActivity == .music || closedActivity == .track ||
+              (vm.notchState == .open && coordinator.currentView == .home) else { return .clear }
+        return Color(nsColor: musicManager.avgColor).opacity(0.52)
+    }
+
+    @ViewBuilder private var statusBadge: some View {
+        let lock = coordinator.lockSymbol
+        let idle = closedActivity == .idle || closedActivity == .face
+        if vm.notchState == .closed, !coordinator.helloAnimationRunning,
+           !isNotchHeightZero, lock != nil || (focused && idle) {
+            HStack(spacing: 0) {
+                Color.clear.frame(width: accessoryGap + 20)
+                Image(systemName: lock ?? "moon.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(lock == nil ? Color.indigo : .white)
+                    .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                    .frame(width: 20)
+            }
+            .frame(width: accessoryGap + 72, height: compactBandHeight)
+            .background(.black, in: NotchShape())
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: lock)
+        }
     }
 
     private var idleHeight: CGFloat {
@@ -207,6 +237,7 @@ struct ContentView: View {
                         }
                     }
                     .clipShape(currentNotchShape)
+                    .shadow(color: glowColor, radius: 7, y: 4)
                     .contentShape(Rectangle())
                     .shadow(
                         color: Defaults[.enableShadow]
@@ -308,6 +339,14 @@ struct ContentView: View {
                         //                    }
                         //                    .keyboardShortcut("E", modifiers: .command)
                     }
+                    .overlay {
+                        ChargingEdge(shape: currentNotchShape)
+                            .allowsHitTesting(false)
+                    }
+                    .overlay(alignment: .top) {
+                        statusBadge
+                            .allowsHitTesting(false)
+                    }
                 if vm.chinHeight > 0 && closedActivity == .idle {
                     Rectangle()
                         .fill(Color.black.opacity(0.01))
@@ -326,6 +365,18 @@ struct ContentView: View {
         )
         .animation(.smooth, value: gestureProgress)
         .background(dragDetector)
+        .task(id: focusIndicator) {
+            focused = false
+            guard focusIndicator else { return }
+            let center = INFocusStatusCenter.default
+            while !Task.isCancelled {
+                focused = center.authorizationStatus == .authorized && center.focusStatus.isFocused == true
+                try? await Task.sleep(for: .seconds(5), tolerance: .seconds(1))
+            }
+        }
+        .onChange(of: albumGlow) { _, enabled in
+            if enabled { musicManager.calculateAverageColor() }
+        }
         .preferredColorScheme(.dark)
         .environmentObject(vm)
         .onChange(of: vm.anyDropZoneTargeting) { _, isTargeted in
@@ -367,7 +418,7 @@ struct ContentView: View {
                     .padding(.bottom, 12)
             } else if vm.notchState == .open {
                 VStack(spacing: 8) {
-                    BoringHeader()
+                    BoringHeader(focused: focused)
                         .frame(height: max(34, vm.menuBarClearance))
                     switch coordinator.currentView {
                     case .home:
@@ -759,4 +810,52 @@ struct GeneralDropTargetDelegate: DropDelegate {
     return ContentView()
         .environmentObject(vm)
         .frame(width: windowSize.width, height: windowSize.height)
+}
+
+private struct ChargingTrail: Shape {
+    let notch: NotchShape
+    let stationary: Bool
+    var progress: CGFloat
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let edge = notch.exposedEdge(in: rect)
+        if stationary { return edge }
+        return edge.trimmedPath(from: max(0, progress - 0.35), to: min(progress, 1))
+    }
+}
+
+private struct ChargingEdge: View {
+    let shape: NotchShape
+    @ObservedObject private var battery = BatteryStatusViewModel.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Default(.chargingPulse) private var enabled
+    @State private var progress: CGFloat = 0
+    @State private var visible = false
+
+    var body: some View {
+        ChargingTrail(notch: shape, stationary: reduceMotion, progress: progress)
+            .stroke(.green, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+            .shadow(color: .green, radius: 4)
+            .opacity(visible ? 1 : 0)
+            .accessibilityHidden(true)
+            .onChange(of: battery.isCharging) { _, charging in
+                visible = enabled && charging
+            }
+            .task(id: visible) {
+                progress = 0
+                guard visible else { return }
+                do {
+                    try await Task.sleep(for: .milliseconds(100))
+                    if !reduceMotion {
+                        withAnimation(.easeInOut(duration: 1)) { progress = 1.35 }
+                    }
+                    try await Task.sleep(for: .seconds(1))
+                    visible = false
+                } catch { return }
+            }
+    }
 }

@@ -34,6 +34,12 @@ struct NotchShape: Shape {
     }
 
     func path(in rect: CGRect) -> Path {
+        var path = exposedEdge(in: rect)
+        path.closeSubpath()
+        return path
+    }
+
+    func exposedEdge(in rect: CGRect) -> Path {
         let top = min(topCornerRadius, rect.height / 2)
         let bottom = min(bottomCornerRadius, rect.height - top)
 
@@ -53,7 +59,6 @@ struct NotchShape: Shape {
         )
         path.addLine(to: point(top, top, right: true))
         path.addQuadCurve(to: point(0, 0, right: true), control: point(top, 0, right: true))
-        path.closeSubpath()
         return path
     }
 }

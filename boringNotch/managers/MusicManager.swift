@@ -399,7 +399,7 @@ class MusicManager: ObservableObject {
         workItem?.cancel()
         withAnimation(.smooth) {
             self.albumArt = newAlbumArt
-            if Defaults[.coloredSpectrogram] {
+            if Defaults[.coloredSpectrogram] || Defaults[.adaptiveAlbumGlow] {
                 self.calculateAverageColor()
             }
         }

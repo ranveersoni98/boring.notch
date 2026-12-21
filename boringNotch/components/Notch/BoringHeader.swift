@@ -10,6 +10,7 @@ import SwiftUI
 import IOKit.pwr_mgt
 
 struct BoringHeader: View {
+    var focused = false
     @EnvironmentObject var vm: BoringViewModel
     @ObservedObject var batteryModel = BatteryStatusViewModel.shared
     @ObservedObject var coordinator = BoringViewCoordinator.shared
@@ -52,6 +53,11 @@ struct BoringHeader: View {
                 .transition(.opacity)
         } else {
             HStack(spacing: 4) {
+                if focused {
+                    Image(systemName: "moon.fill")
+                        .foregroundStyle(.indigo)
+                        .accessibilityLabel("Focus")
+                }
                 KeepAwakeControl()
 
                 if Defaults[.showMirror] {

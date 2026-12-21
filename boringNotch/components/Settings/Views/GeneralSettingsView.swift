@@ -7,6 +7,7 @@
 
 import Defaults
 import LaunchAtLogin
+import Intents
 import SwiftUI
 
 struct GeneralSettings: View {
@@ -18,6 +19,8 @@ struct GeneralSettings: View {
     @EnvironmentObject var vm: BoringViewModel
     @ObservedObject var coordinator = BoringViewCoordinator.shared
 
+    @Default(.focusIndicator) var focusIndicator
+    @State private var focusUnavailable = false
     @Default(.appLanguage) var appLanguage
     @Default(.mirrorShape) var mirrorShape
     @Default(.gestureSensitivity) var gestureSensitivity
@@ -35,6 +38,27 @@ struct GeneralSettings: View {
 
     var body: some View {
         Form {
+            Section("Notch effects") {
+                Defaults.Toggle(key: .adaptiveAlbumGlow) { Text("Album artwork glow") }
+                Defaults.Toggle(key: .chargingPulse) { Text("Pulse when charging starts") }
+                Defaults.Toggle(key: .lockAnimation) { Text("Animate lock and unlock") }
+                Toggle("Show Focus moon", isOn: $focusIndicator)
+                    .onChange(of: focusIndicator) { _, enabled in
+                        guard enabled else { return }
+                        INFocusStatusCenter.default.requestAuthorization { status in
+                            DispatchQueue.main.async {
+                                guard status != .authorized else { return }
+                                focusIndicator = false
+                                focusUnavailable = true
+                            }
+                        }
+                    }
+                    .alert("Focus status unavailable", isPresented: $focusUnavailable) {
+                        Button("OK", role: .cancel) {}
+                    } message: {
+                        Text("Check Focus Status sharing and app permissions in System Settings.")
+                    }
+            }
             Section {
                 Toggle(isOn: Binding(
                     get: { Defaults[.menubarIcon] },

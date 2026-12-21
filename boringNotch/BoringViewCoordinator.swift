@@ -84,6 +84,24 @@ struct ExpandedItem {
 class BoringViewCoordinator: ObservableObject {
     static let shared = BoringViewCoordinator()
 
+    @Published private(set) var lockSymbol: String?
+    private var lockTask: Task<Void, Never>?
+
+    func showLockTransition(locked: Bool) {
+        lockTask?.cancel()
+        lockSymbol = nil
+        guard Defaults[.lockAnimation], !locked || Defaults[.showOnLockScreen] else { return }
+        lockSymbol = locked ? "lock.open.fill" : "lock.fill"
+        lockTask = Task {
+            do {
+                try await Task.sleep(for: .milliseconds(350))
+                lockSymbol = locked ? "lock.fill" : "lock.open.fill"
+                try await Task.sleep(for: .milliseconds(1100))
+                lockSymbol = nil
+            } catch { return }
+        }
+    }
+
     @Published var currentView: NotchViews = .home
     @Published var helloAnimationRunning: Bool = false
     private var osdEnableTask: Task<Void, Never>?

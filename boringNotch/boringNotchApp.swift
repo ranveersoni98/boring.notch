@@ -128,6 +128,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor
     func onScreenLocked(_ notification: Notification) {
         isScreenLocked = true
+        BoringViewCoordinator.shared.showLockTransition(locked: true)
         if !Defaults[.showOnLockScreen] {
             cleanupWindows()
         } else {
@@ -138,6 +139,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor
     func onScreenUnlocked(_ notification: Notification) {
         isScreenLocked = false
+        BoringViewCoordinator.shared.showLockTransition(locked: false)
         if !Defaults[.showOnLockScreen] {
             adjustWindowPosition(changeAlpha: true)
         } else {

@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSFocusStatusUsageDescription</key>
+	<string>Show a crescent moon beside the notch when Focus silences notifications.</string>
 	<key>CFBundleAllowMixedLocalizations</key>
 	<true/>
 	<key>NSAppTransportSecurity</key>

@@ -272,6 +272,10 @@ extension Defaults.Keys {
     static let gestureSensitivity = Key<CGFloat>("gestureSensitivity", default: 200.0)
     
     // MARK: Media playback
+    static let adaptiveAlbumGlow = Key<Bool>("adaptiveAlbumGlow", default: true)
+    static let focusIndicator = Key<Bool>("focusIndicator", default: false)
+    static let chargingPulse = Key<Bool>("chargingPulse", default: true)
+    static let lockAnimation = Key<Bool>("lockAnimation", default: true)
     static let coloredSpectrogram = Key<Bool>("coloredSpectrogram", default: true)
     static let realtimeAudioWaveform = Key<Bool>("realtimeAudioWaveform", default: false)
     static let enableSneakPeek = Key<Bool>("enableSneakPeek", default: false)
