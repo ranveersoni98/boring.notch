@@ -459,6 +459,11 @@ private struct ProcessListView: View {
     let processes: [SystemActivityProcess]
     let isLoading: Bool
 
+    // A multithreaded process can use more than one CPU core.
+    private var usageScale: Double {
+        max(100, processes.map(\.usagePercent).max() ?? 0)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 5) {
@@ -470,12 +475,10 @@ private struct ProcessListView: View {
                 Text(metric.columnTitle)
                     .foregroundStyle(.secondary)
             }
-            .font(.system(size: 9, design: .rounded))
-            .padding(.horizontal, 9)
-            .frame(height: 22)
-
-            Divider()
-                .overlay(Color.white.opacity(0.08))
+            .font(.system(size: 10, weight: .medium, design: .rounded))
+            .padding(.horizontal, 12)
+            .frame(height: 24)
+            .notchGlass(in: Capsule(), tint: metric.color.opacity(0.08))
 
             if isLoading {
                 VStack(spacing: 5) {
@@ -493,12 +496,10 @@ private struct ProcessListView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView(.vertical) {
+                    let scale = usageScale
                     LazyVStack(spacing: 0) {
                         ForEach(processes) { process in
-                            ProcessUsageRow(process: process, metric: metric)
-                            Divider()
-                                .overlay(Color.white.opacity(0.045))
-                                .padding(.leading, 30)
+                            ProcessUsageRow(process: process, metric: metric, scale: scale)
                         }
                     }
                 }
@@ -506,11 +507,6 @@ private struct ProcessListView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .notchGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 12)
-                .stroke(Color.white.opacity(0.08), lineWidth: 1)
-        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Processes sorted by \(metric.title)")
     }
@@ -520,32 +516,52 @@ private struct ProcessUsageRow: View {
     let process: SystemActivityProcess
     let metric: SystemActivityProcessMetric
 
+    let scale: Double
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 8) {
             ProcessIcon(process: process)
-                .frame(width: 16, height: 16)
+                .frame(width: 17, height: 17)
 
-            VStack(alignment: .leading, spacing: 0) {
-                Text(process.name)
-                    .font(.system(size: 9, weight: .medium, design: .rounded))
-                    .lineLimit(1)
-                Text("PID \(process.pid)")
-                    .font(.system(size: 7, design: .monospaced))
-                    .foregroundStyle(.tertiary)
-            }
+            Text(process.name)
+                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .lineLimit(1)
+                .truncationMode(.middle)
 
-            Spacer(minLength: 8)
+            Text(verbatim: "PID \(process.pid)")
+                .font(.system(size: 9, design: .monospaced))
+                .foregroundStyle(.white.opacity(0.58))
+                .fixedSize()
+
+            Spacer(minLength: 0)
+
+            Capsule()
+                .fill(.white.opacity(0.13))
+                .overlay(alignment: .leading) {
+                    GeometryReader { proxy in
+                        Capsule()
+                            .fill(metric.color.gradient)
+                            .frame(width: proxy.size.width * min(1, max(0, process.usagePercent / scale)))
+                            .shadow(color: metric.color.opacity(0.4), radius: 3)
+                            .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: process.usagePercent)
+                    }
+                }
+                .frame(width: 68, height: 4)
 
             Text(valueText)
-                .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                .foregroundStyle(metric.color)
+                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                .monospacedDigit()
                 .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(width: metric == .memory ? 112 : 60, height: 21)
+                .notchGlass(in: Capsule(), tint: metric.color.opacity(0.15))
         }
-        .padding(.horizontal, 9)
-        .frame(height: 25)
-        .contentShape(Rectangle())
+        .padding(.leading, 10)
+        .padding(.trailing, 4)
+        .frame(height: 28)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(process.name)
+        .accessibilityLabel("\(process.name), PID \(String(process.pid))")
         .accessibilityValue(valueText)
     }
 
