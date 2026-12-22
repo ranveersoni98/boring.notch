@@ -271,7 +271,6 @@ private struct CompactMetricGauge: View {
         .padding(.horizontal, 4)
         .padding(.vertical, 2)
         .frame(maxWidth: 104)
-        .notchGlass(in: RoundedRectangle(cornerRadius: 16), tint: gauge.color.opacity(0.055))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(gauge.title)
         .accessibilityValue(gauge.valueText)
@@ -416,8 +415,9 @@ private struct MetricGaugeCard: View {
                     progress: progress,
                     valueText: valueText,
                     color: color,
-                    lineWidth: 6,
-                    valueFontSize: 16
+                    lineWidth: 7,
+                    valueFontSize: 16,
+                    selected: isSelected
                 )
 
                 HStack(spacing: 4) {
@@ -427,14 +427,14 @@ private struct MetricGaugeCard: View {
                     Text(compactTitle)
                         .font(.system(size: 9, weight: .semibold, design: .rounded))
                 }
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.white.opacity(0.82))
                 .padding(.bottom, 1)
             }
             .frame(width: 78, height: 78)
 
             Text(detail)
                 .font(.system(size: 10, weight: .medium, design: .rounded))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.white.opacity(0.64))
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
         }
@@ -445,14 +445,9 @@ private struct MetricGaugeCard: View {
                 Image(systemName: isSelected ? "chevron.left" : "chevron.right")
                     .font(.system(size: 8, weight: .bold))
                     .foregroundStyle(isSelected ? color : .secondary)
-                    .padding(11)
+                    .padding(9)
             }
         }
-        .notchGlass(
-            in: RoundedRectangle(cornerRadius: 22, style: .continuous),
-            tint: color.opacity(isSelected ? 0.2 : 0.065),
-            interactive: showsDisclosure
-        )
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
         .accessibilityValue(valueText)
@@ -651,30 +646,43 @@ private struct ArcGauge: View {
     var lineWidth: CGFloat = 7
     var valueFontSize: CGFloat = 14
 
+    var selected = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
+        let stroke = StrokeStyle(lineWidth: lineWidth, lineCap: .round)
+        let fill = Circle().trim(from: 0, to: 0.75 * progress)
         ZStack {
             Circle()
                 .trim(from: 0, to: 0.75)
-                .stroke(
-                    Color.white.opacity(0.12),
-                    style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
-                )
+                .stroke(.white.opacity(0.13), style: stroke)
                 .rotationEffect(.degrees(135))
 
-            Circle()
-                .trim(from: 0, to: 0.75 * progress)
-                .stroke(
-                    color.gradient,
-                    style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
-                )
+            fill.stroke(color.gradient, style: stroke)
+                .overlay {
+                    fill.stroke(
+                        LinearGradient(colors: [.clear, .white.opacity(0.36), .clear],
+                                       startPoint: .leading, endPoint: .trailing),
+                        style: StrokeStyle(lineWidth: lineWidth * 0.23, lineCap: .round)
+                    )
+                    .padding(lineWidth * 0.24)
+                }
                 .rotationEffect(.degrees(135))
-                .animation(.smooth(duration: 0.45), value: progress)
+                .shadow(color: color.opacity(selected ? 0.46 : 0.22), radius: 3)
+                .animation(reduceMotion ? nil : .smooth(duration: 0.42), value: progress)
 
             Text(valueText)
                 .font(.system(size: valueFontSize, weight: .semibold, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(.white)
+                .lineLimit(1)
                 .minimumScaleFactor(0.7)
+                .contentTransition(reduceMotion ? .identity : .numericText())
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: valueText)
+                .frame(width: valueFontSize * 3.15, height: valueFontSize * 3.15)
+                .notchGlass(in: Circle(), tint: selected ? color.opacity(0.18) : nil)
+                .offset(y: -1)
+                .allowsHitTesting(false)
         }
     }
 }
